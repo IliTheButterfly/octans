@@ -122,3 +122,54 @@ fn remove_node_tombstones_and_keeps_other_ids_stable() {
     g.connect(cam, "frame", blob, "mask").unwrap();
     assert!(Mira::compile(&g).is_ok());
 }
+
+#[test]
+fn socket_values_feed_unconnected_inputs_and_round_trip() {
+    // A required input satisfied by a per-instance socket value (no wire, no compile error),
+    // and the value persists through GraphSpec.
+    let mut reg = Registry::new();
+    register_primitives(&mut reg);
+    register_node_types(&mut reg);
+    let mut g = Graph::new(reg);
+    let thr = g.add(Threshold);
+    let blob = g.add(BlobCount);
+    g.connect(thr, "mask", blob, "mask").unwrap();
+
+    // Unwired `image` → normally UnconnectedInput; a socket value satisfies it.
+    assert!(matches!(
+        Mira::compile(&g),
+        Err(CompileError::UnconnectedInput { .. })
+    ));
+    let img = Image {
+        w: 4,
+        h: 4,
+        px: vec![200u8; 16],
+    };
+    g.set_input_default(thr, "image", Value::new(img)).unwrap();
+    let mut e = Mira::compile(&g).expect("socket value satisfies the required input");
+    let count = *e
+        .run_tick(&g)
+        .output(blob, "count")
+        .unwrap()
+        .downcast_ref::<u32>()
+        .unwrap();
+    assert_eq!(count, 1, "uniform bright image → one blob");
+
+    // Round-trip: the socket value serializes into the spec and rebuilds.
+    let spec = g.to_spec();
+    assert_eq!(spec.defaults.len(), 1);
+    let mut factories = NodeRegistry::new();
+    register_std_factories(&mut factories);
+    let mut reg2 = Registry::new();
+    register_primitives(&mut reg2);
+    register_node_types(&mut reg2);
+    let g2 = spec.build(reg2, &factories).unwrap();
+    let mut e2 = Mira::compile(&g2).expect("rebuilt graph compiles (socket restored)");
+    let count2 = *e2
+        .run_tick(&g2)
+        .output(blob, "count")
+        .unwrap()
+        .downcast_ref::<u32>()
+        .unwrap();
+    assert_eq!(count2, 1);
+}

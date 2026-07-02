@@ -64,6 +64,7 @@ fn panic_message(payload: Box<dyn Any + Send>) -> String {
 ///
 /// `process` is run inside [`catch_unwind`](std::panic::catch_unwind): a panicking node yields
 /// [`Eval::Faulted`] rather than unwinding through the parallel tick and aborting the engine.
+#[allow(clippy::too_many_arguments)]
 fn eval_node(
     nid: usize,
     nodes: &[Box<dyn Node>],
@@ -72,6 +73,7 @@ fn eval_node(
     ctx: &Context,
     local: &mut dyn Any,
     injected: &Injected,
+    overrides: &Injected,
 ) -> Eval {
     let mut inmap: HashMap<&'static str, Value> = HashMap::new();
     for e in edges {
@@ -89,6 +91,12 @@ fn eval_node(
     let specs = nodes[nid].inputs();
     for spec in specs {
         if !inmap.contains_key(spec.name) {
+            // Per-instance override (the editor's "typed into the socket") wins over the
+            // port-spec default.
+            if let Some(v) = overrides.get(&(nid, spec.name)) {
+                inmap.insert(spec.name, v.clone());
+                continue;
+            }
             match spec.default {
                 Some(d) => {
                     inmap.insert(spec.name, d);
@@ -126,11 +134,21 @@ pub(crate) fn run_order(
     timings: &mut Vec<(usize, Duration)>,
 ) -> Store {
     timings.clear();
+    let no_overrides: Injected = HashMap::new();
     let mut store: Store = HashMap::new();
     for &nid in order {
         let local: &mut dyn Any = &mut *locals[nid];
         let t0 = Instant::now();
-        let ev = eval_node(nid, nodes, edges, &store, ctx, local, injected);
+        let ev = eval_node(
+            nid,
+            nodes,
+            edges,
+            &store,
+            ctx,
+            local,
+            injected,
+            &no_overrides,
+        );
         timings.push((nid, t0.elapsed()));
         // Inside a Map lane, a skipped or faulting body node degrades gracefully: it simply
         // produces no outputs (the top-level tick is what surfaces faults/skips to the caller).
@@ -144,6 +162,7 @@ pub(crate) fn run_order(
 }
 
 /// Run the graph **level-parallel**: each depth-level's independent nodes run concurrently.
+#[allow(clippy::too_many_arguments)]
 fn run_levels(
     nodes: &[Box<dyn Node>],
     edges: &[Edge],
@@ -152,6 +171,7 @@ fn run_levels(
     locals: &mut [Box<dyn Any + Send>],
     ctx: &Context,
     profile: &mut Profile,
+    overrides: &Injected,
 ) -> (Store, Vec<Fault>, Vec<NodeId>) {
     let mut store: Store = HashMap::new();
     let mut faults: Vec<Fault> = Vec::new();
@@ -168,7 +188,7 @@ fn run_levels(
             .map(|(nid, local)| {
                 let l: &mut dyn Any = &mut **local;
                 let t0 = Instant::now();
-                let ev = eval_node(nid, nodes, edges, &store, ctx, l, &empty);
+                let ev = eval_node(nid, nodes, edges, &store, ctx, l, &empty, overrides);
                 (nid, ev, t0.elapsed())
             })
             .collect();
@@ -258,7 +278,8 @@ impl Mira {
                 let connected = graph
                     .edges
                     .iter()
-                    .any(|e| e.to_node == nid && e.to_port == spec.name);
+                    .any(|e| e.to_node == nid && e.to_port == spec.name)
+                    || graph.input_defaults.contains_key(&(nid, spec.name));
                 if !connected {
                     return Err(CompileError::UnconnectedInput {
                         node: NodeId(nid),
@@ -331,6 +352,7 @@ impl Mira {
             locals,
             ctx,
             profile,
+            &graph.input_defaults,
         );
 
         // Tick boundary: promote each portal's write to be next tick's read.

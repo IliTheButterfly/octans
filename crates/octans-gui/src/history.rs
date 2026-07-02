@@ -63,6 +63,15 @@ pub enum EditAction {
         nodes: Vec<(usize, String, Value)>,
         edges: Vec<EdgeRec>,
     },
+    /// An unconnected input port's per-instance value changed ("typed into the socket").
+    /// `None` = no per-instance value (falls back to the port-spec default). Coalesces like
+    /// ParamEdit. Values are stored as JSON via the type registry's (de)serializers.
+    SocketEdit {
+        node: usize,
+        port: String,
+        before: Option<Value>,
+        after: Option<Value>,
+    },
     /// A Map/Loop/Strategy placed over named template(s). Redo rebuilds it from the templates'
     /// BodySpecs (kept in the app's template list), so the closure-carrying node is reproducible.
     AddComposite {
@@ -202,6 +211,15 @@ impl OctansApp {
                     }
                 }
             }
+            EditAction::SocketEdit {
+                node,
+                port,
+                before,
+                after,
+            } => {
+                let json = if forward { after } else { before };
+                self.set_socket_from_json(NodeId(*node), port, json.as_ref());
+            }
             EditAction::AddMany { nodes, edges } => {
                 if forward {
                     for (id, type_id, config) in nodes {
@@ -246,6 +264,41 @@ impl OctansApp {
             }
         }
         self.rebuild_after_edit();
+    }
+
+    /// The JSON form of a port's current per-instance value, via the registry serializer.
+    pub(crate) fn socket_json(&self, node: NodeId, port: &str) -> Option<Value> {
+        let v = self.graph.input_default(node, port)?;
+        let ty = self
+            .graph
+            .node(node)?
+            .inputs()
+            .into_iter()
+            .find(|p| p.name == port)?
+            .ty;
+        self.graph.registry().serializer(ty.id)?(v)
+    }
+
+    /// Set (or clear) a port's per-instance value from its JSON form.
+    pub(crate) fn set_socket_from_json(&mut self, node: NodeId, port: &str, json: Option<&Value>) {
+        match json {
+            None => self.graph.clear_input_default(node, port),
+            Some(j) => {
+                let Some(ty) = self
+                    .graph
+                    .node(node)
+                    .and_then(|n| n.inputs().into_iter().find(|p| p.name == port))
+                    .map(|p| p.ty)
+                else {
+                    return;
+                };
+                if let Some(de) = self.graph.registry().deserializer(ty.id) {
+                    if let Some(v) = de(j) {
+                        let _ = self.graph.set_input_default(node, port, v);
+                    }
+                }
+            }
+        }
     }
 
     /// Add a node of the given catalog type (the palette's ➕), recording the edit.

@@ -30,11 +30,22 @@ pub struct EdgeSpec {
     pub to_port: String,
 }
 
+/// A per-instance input-port value ("typed into the socket"), serialized via the type's
+/// registered `Serializer`.
+#[derive(Serialize, Deserialize, Clone, Debug)]
+pub struct DefaultSpec {
+    pub node: usize,
+    pub port: String,
+    pub value: serde_json::Value,
+}
+
 /// The serializable form of a graph.
 #[derive(Serialize, Deserialize, Clone, Debug, Default)]
 pub struct GraphSpec {
     pub nodes: Vec<NodeSpec>,
     pub edges: Vec<EdgeSpec>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub defaults: Vec<DefaultSpec>,
 }
 
 /// One boundary port of a [`BodySpec`]: the group port `name` splices to `(node, port)` inside.
@@ -122,7 +133,33 @@ impl Graph {
                 to_port: e.to_port.to_string(),
             })
             .collect();
-        GraphSpec { nodes, edges }
+        // Per-instance socket values, via the type registry's serializers (unserializable
+        // types are skipped — best effort, like node configs).
+        let mut defaults: Vec<DefaultSpec> = self
+            .input_defaults
+            .iter()
+            .filter_map(|((nid, port), value)| {
+                let ty = self
+                    .nodes
+                    .get(*nid)?
+                    .inputs()
+                    .into_iter()
+                    .find(|p| p.name == *port)?
+                    .ty;
+                let json = self.registry.serializer(ty.id)?(value)?;
+                Some(DefaultSpec {
+                    node: *nid,
+                    port: port.to_string(),
+                    value: json,
+                })
+            })
+            .collect();
+        defaults.sort_by(|a, b| (a.node, &a.port).cmp(&(b.node, &b.port)));
+        GraphSpec {
+            nodes,
+            edges,
+            defaults,
+        }
     }
 }
 
@@ -145,6 +182,20 @@ impl GraphSpec {
                 &es.to_port,
             )
             .map_err(BuildError::Connect)?;
+        }
+        for ds in &self.defaults {
+            let Some(ty) = g
+                .node(crate::graph::NodeId(ds.node))
+                .and_then(|n| n.inputs().into_iter().find(|p| p.name == ds.port))
+                .map(|p| p.ty)
+            else {
+                continue;
+            };
+            if let Some(de) = g.registry().deserializer(ty.id) {
+                if let Some(value) = de(&ds.value) {
+                    let _ = g.set_input_default(crate::graph::NodeId(ds.node), &ds.port, value);
+                }
+            }
         }
         Ok(g)
     }

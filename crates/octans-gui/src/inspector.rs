@@ -5,7 +5,7 @@
 use crate::model::type_label;
 use crate::OctansApp;
 use eframe::egui::{self, Color32};
-use octans_core::Value;
+use octans_core::{NodeId, Value};
 use octans_nodes::{Image, Pt3, Px};
 use std::collections::VecDeque;
 
@@ -82,6 +82,90 @@ fn sparkline(ui: &mut egui::Ui, hist: &VecDeque<Vec<f64>>) {
     }
 }
 
+/// A scalar socket's current value, as the widget edits it.
+#[derive(Clone, Copy, PartialEq)]
+enum SocketVal {
+    F(f64),
+    U(u64),
+    I(i64),
+    B(bool),
+}
+
+struct SocketRow {
+    port: String,
+    ty_id: &'static str,
+    val: SocketVal,
+}
+
+/// Read a port's effective value (per-instance override → port-spec default → zero).
+fn socket_val(app: &OctansApp, node: NodeId, port: &str, ty_id: &str) -> Option<SocketVal> {
+    let over = app.graph.input_default(node, port);
+    let spec_default = app
+        .graph
+        .node(node)
+        .and_then(|n| n.inputs().into_iter().find(|p| p.name == port))
+        .and_then(|p| p.default);
+    let read = |f: &dyn Fn(&Value) -> Option<SocketVal>| {
+        over.and_then(f)
+            .or_else(|| spec_default.as_ref().and_then(f))
+    };
+    match ty_id {
+        "octans.f64" => Some(
+            read(&|v| v.downcast_ref::<f64>().map(|x| SocketVal::F(*x)))
+                .unwrap_or(SocketVal::F(0.0)),
+        ),
+        "octans.f32" => Some(
+            read(&|v| v.downcast_ref::<f32>().map(|x| SocketVal::F(*x as f64)))
+                .unwrap_or(SocketVal::F(0.0)),
+        ),
+        "octans.u8" => Some(
+            read(&|v| v.downcast_ref::<u8>().map(|x| SocketVal::U(*x as u64)))
+                .unwrap_or(SocketVal::U(0)),
+        ),
+        "octans.u16" => Some(
+            read(&|v| v.downcast_ref::<u16>().map(|x| SocketVal::U(*x as u64)))
+                .unwrap_or(SocketVal::U(0)),
+        ),
+        "octans.u32" => Some(
+            read(&|v| v.downcast_ref::<u32>().map(|x| SocketVal::U(*x as u64)))
+                .unwrap_or(SocketVal::U(0)),
+        ),
+        "octans.u64" => Some(
+            read(&|v| v.downcast_ref::<u64>().map(|x| SocketVal::U(*x))).unwrap_or(SocketVal::U(0)),
+        ),
+        "octans.i32" => Some(
+            read(&|v| v.downcast_ref::<i32>().map(|x| SocketVal::I(*x as i64)))
+                .unwrap_or(SocketVal::I(0)),
+        ),
+        "octans.i64" => Some(
+            read(&|v| v.downcast_ref::<i64>().map(|x| SocketVal::I(*x))).unwrap_or(SocketVal::I(0)),
+        ),
+        "octans.bool" => Some(
+            read(&|v| v.downcast_ref::<bool>().map(|x| SocketVal::B(*x)))
+                .unwrap_or(SocketVal::B(false)),
+        ),
+        _ => None,
+    }
+}
+
+/// Wrap an edited socket value back into a typed engine `Value`.
+fn socket_value(ty_id: &str, val: SocketVal) -> Option<Value> {
+    Some(match (ty_id, val) {
+        ("octans.f64", SocketVal::F(x)) => Value::new(x),
+        ("octans.f32", SocketVal::F(x)) => Value::new(x as f32),
+        ("octans.u8", SocketVal::U(x)) => Value::new(x.min(255) as u8),
+        ("octans.u16", SocketVal::U(x)) => Value::new(x.min(u16::MAX as u64) as u16),
+        ("octans.u32", SocketVal::U(x)) => Value::new(x.min(u32::MAX as u64) as u32),
+        ("octans.u64", SocketVal::U(x)) => Value::new(x),
+        ("octans.i32", SocketVal::I(x)) => {
+            Value::new(x.clamp(i32::MIN as i64, i32::MAX as i64) as i32)
+        }
+        ("octans.i64", SocketVal::I(x)) => Value::new(x),
+        ("octans.bool", SocketVal::B(x)) => Value::new(x),
+        _ => return None,
+    })
+}
+
 impl OctansApp {
     fn show_image(
         &mut self,
@@ -120,7 +204,7 @@ impl OctansApp {
         };
         // Read the node's identity/ports/config, then drop the borrow so the window closure can
         // take `&mut self` (texture cache, param edits, etc.).
-        let (title, type_id, cfg, outs, schema) = {
+        let (title, type_id, cfg, outs, schema, ins) = {
             let Some(node) = self.graph.node(sel) else {
                 self.selected = None;
                 return;
@@ -131,8 +215,26 @@ impl OctansApp {
                 node.to_json(),
                 node.outputs(),
                 node.param_schema(),
+                node.inputs(),
             )
         };
+        // Editable sockets: unconnected scalar inputs of primitive type.
+        let mut sockets: Vec<SocketRow> = ins
+            .iter()
+            .filter(|p| {
+                !self
+                    .graph
+                    .edges()
+                    .any(|e| e.to == sel && e.to_port == p.name)
+            })
+            .filter_map(|p| {
+                socket_val(self, sel, p.name, p.ty.id).map(|val| SocketRow {
+                    port: p.name.to_string(),
+                    ty_id: p.ty.id,
+                    val,
+                })
+            })
+            .collect();
         // (Re)load the editable config when the selection changes.
         if self.param_edit.as_ref().map(|(n, _)| *n) != Some(sel.0) {
             self.param_edit = Some((sel.0, cfg.clone()));
@@ -173,6 +275,33 @@ impl OctansApp {
                     ui.separator();
                 }
 
+                if !sockets.is_empty() {
+                    ui.strong("inputs");
+                    egui::Grid::new("socket-grid")
+                        .num_columns(2)
+                        .show(ui, |ui| {
+                            for row in sockets.iter_mut() {
+                                ui.label(&row.port);
+                                match &mut row.val {
+                                    SocketVal::F(x) => {
+                                        ui.add(egui::DragValue::new(x).speed(0.05));
+                                    }
+                                    SocketVal::U(x) => {
+                                        ui.add(egui::DragValue::new(x));
+                                    }
+                                    SocketVal::I(x) => {
+                                        ui.add(egui::DragValue::new(x));
+                                    }
+                                    SocketVal::B(x) => {
+                                        ui.checkbox(x, "");
+                                    }
+                                }
+                                ui.end_row();
+                            }
+                        });
+                    ui.separator();
+                }
+
                 if outs.is_empty() {
                     ui.weak("this node has no outputs (a sink)");
                     return;
@@ -200,6 +329,53 @@ impl OctansApp {
         if delete {
             self.delete_node(sel);
             return;
+        }
+        // Apply socket edits: set the per-instance value, record a (coalesced) undo step, and
+        // recompile only if the graph was previously invalid (an override can satisfy a
+        // required input). Otherwise it's a LIVE tweak — no engine reset.
+        for row in &sockets {
+            let Some(cur) = socket_val(self, sel, &row.port, row.ty_id) else {
+                continue;
+            };
+            if cur == row.val {
+                continue;
+            }
+            let before = self.socket_json(sel, &row.port);
+            let Some(v) = socket_value(row.ty_id, row.val) else {
+                continue;
+            };
+            let _ = self.graph.set_input_default(sel, &row.port, v);
+            let after = self.socket_json(sel, &row.port);
+            use crate::history::EditAction;
+            if let Some(EditAction::SocketEdit {
+                node,
+                port,
+                after: a,
+                ..
+            }) = self.undo_stack.last_mut()
+            {
+                if *node == sel.0 && *port == row.port {
+                    *a = after;
+                    self.redo_stack.clear();
+                } else {
+                    self.push_edit(EditAction::SocketEdit {
+                        node: sel.0,
+                        port: row.port.clone(),
+                        before,
+                        after,
+                    });
+                }
+            } else {
+                self.push_edit(EditAction::SocketEdit {
+                    node: sel.0,
+                    port: row.port.clone(),
+                    before,
+                    after,
+                });
+            }
+            if self.compile_error.is_some() {
+                self.recompile();
+            }
         }
         // Apply a parameter edit: rebuild the node from the edited config and swap it in (ports
         // unchanged, so a light recompile preserves view/layout/selection). Consecutive edits to
@@ -266,5 +442,60 @@ mod tests {
             px: vec![0]
         }))
         .is_none());
+    }
+}
+
+#[cfg(test)]
+mod socket_tests {
+    use crate::history::EditAction;
+    use crate::scene::SceneKind;
+    use crate::OctansApp;
+    use octans_core::Value;
+
+    #[test]
+    fn socket_edit_is_live_and_undoable() {
+        let mut app = OctansApp::from_scene(SceneKind::Diagnostics);
+        let m = app.add_node_from_catalog("octans.math.math").unwrap();
+
+        // Type 5.0 into the unwired `b` socket (as the inspector's apply path does).
+        let before = app.socket_json(m, "b");
+        assert!(before.is_none());
+        app.graph
+            .set_input_default(m, "b", Value::new(5.0f64))
+            .unwrap();
+        let after = app.socket_json(m, "b");
+        assert_eq!(after, Some(serde_json::json!(5.0)));
+        app.push_edit(EditAction::SocketEdit {
+            node: m.0,
+            port: "b".into(),
+            before,
+            after,
+        });
+
+        // Live: add(a=0 default, b=5) = 5, without any recompile having been needed.
+        let e = app.engine.as_mut().unwrap();
+        let out = *e
+            .run_tick(&app.graph)
+            .output(m, "value")
+            .unwrap()
+            .downcast_ref::<f64>()
+            .unwrap();
+        assert_eq!(out, 5.0);
+
+        // Undo clears the socket → back to the port default (0).
+        app.undo();
+        assert!(app.graph.input_default(m, "b").is_none());
+        let e = app.engine.as_mut().unwrap();
+        let out = *e
+            .run_tick(&app.graph)
+            .output(m, "value")
+            .unwrap()
+            .downcast_ref::<f64>()
+            .unwrap();
+        assert_eq!(out, 0.0);
+
+        // Redo restores it.
+        app.redo();
+        assert_eq!(app.socket_json(m, "b"), Some(serde_json::json!(5.0)));
     }
 }

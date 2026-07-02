@@ -77,6 +77,9 @@ pub struct Graph {
     pub(crate) nodes: Vec<Box<dyn Node>>,
     pub(crate) edges: Vec<Edge>,
     pub(crate) portals: Vec<Portal>,
+    /// Per-instance values for unconnected input ports, keyed by `(node, port)`. Read each tick
+    /// (before the port-spec default), so editing one is a live tweak — no recompile.
+    pub(crate) input_defaults: std::collections::HashMap<(usize, &'static str), Value>,
 }
 
 impl Graph {
@@ -86,6 +89,7 @@ impl Graph {
             nodes: Vec::new(),
             edges: Vec::new(),
             portals: Vec::new(),
+            input_defaults: std::collections::HashMap::new(),
         }
     }
 
@@ -163,6 +167,47 @@ impl Graph {
         self.edges
             .retain(|e| !(e.to_node == to.0 && e.to_port == to_port));
         before - self.edges.len()
+    }
+
+    /// Set a per-instance value for an (unconnected) input port — the editor's "type into the
+    /// socket". Read every tick before the port-spec default; also satisfies compile-time
+    /// required-input validation. Wired edges still take precedence.
+    pub fn set_input_default(
+        &mut self,
+        node: NodeId,
+        port: &str,
+        value: Value,
+    ) -> Result<(), ConnectError> {
+        let spec = self
+            .nodes
+            .get(node.0)
+            .ok_or_else(|| ConnectError::NoSuchInput {
+                node,
+                port: port.to_string(),
+            })?
+            .inputs()
+            .into_iter()
+            .find(|p| p.name == port)
+            .ok_or_else(|| ConnectError::NoSuchInput {
+                node,
+                port: port.to_string(),
+            })?;
+        self.input_defaults.insert((node.0, spec.name), value);
+        Ok(())
+    }
+
+    /// Remove a per-instance input value (falling back to the port-spec default, if any).
+    pub fn clear_input_default(&mut self, node: NodeId, port: &str) {
+        self.input_defaults
+            .retain(|(n, p), _| !(*n == node.0 && *p == port));
+    }
+
+    /// The per-instance value set on an input port, if any.
+    pub fn input_default(&self, node: NodeId, port: &str) -> Option<&Value> {
+        self.input_defaults
+            .iter()
+            .find(|((n, p), _)| *n == node.0 && *p == port)
+            .map(|(_, v)| v)
     }
 
     // --- read-only introspection (for tooling outside the crate, e.g. the GUI) ---
