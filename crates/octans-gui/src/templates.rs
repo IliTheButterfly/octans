@@ -51,27 +51,26 @@ impl OctansApp {
                     to_port: e.to_port.to_string(),
                 }),
                 // fed from outside → boundary input
-                (None, Some(&lt)) => {
-                    if !inputs.iter().any(|b| b.node == lt && b.port == e.to_port) {
-                        inputs.push(BoundarySpec {
-                            name: format!("{}_{lt}", e.to_port),
-                            node: lt,
-                            port: e.to_port.to_string(),
-                        });
-                    }
+                (None, Some(&lt))
+                    if !inputs.iter().any(|b| b.node == lt && b.port == e.to_port) =>
+                {
+                    inputs.push(BoundarySpec {
+                        name: format!("{}_{lt}", e.to_port),
+                        node: lt,
+                        port: e.to_port.to_string(),
+                    });
                 }
                 // consumed outside → boundary output
-                (Some(&lf), None) => {
+                (Some(&lf), None)
                     if !outputs
                         .iter()
-                        .any(|b| b.node == lf && b.port == e.from_port)
-                    {
-                        outputs.push(BoundarySpec {
-                            name: format!("{}_{lf}", e.from_port),
-                            node: lf,
-                            port: e.from_port.to_string(),
-                        });
-                    }
+                        .any(|b| b.node == lf && b.port == e.from_port) =>
+                {
+                    outputs.push(BoundarySpec {
+                        name: format!("{}_{lf}", e.from_port),
+                        node: lf,
+                        port: e.from_port.to_string(),
+                    });
                 }
                 _ => {}
             }
