@@ -14,23 +14,19 @@ use octans_core::{
 };
 
 impl OctansApp {
-    /// Capture the current selection as a named template. Fails (with a toolbar message) if a
-    /// selected node's type has no serde factory — templates must be data all the way down.
-    pub fn capture_selection(&mut self) {
-        let mut sel: Vec<usize> = self.sel_set.iter().copied().collect();
+    /// Build a BodySpec from an explicit member list: internal edges stay inside; crossing
+    /// edges, unconnected required inputs, and unconsumed outputs become boundary ports.
+    /// `None` (with `edit_error` set) if a member's type has no serde factory.
+    pub(crate) fn selection_spec(&mut self, sel_in: &[usize]) -> Option<BodySpec> {
+        let mut sel: Vec<usize> = sel_in.to_vec();
         sel.sort_unstable();
-        if sel.is_empty() {
-            self.edit_error = Some("nothing selected — shift-click nodes first".into());
-            return;
-        }
+        sel.dedup();
         let local: std::collections::HashMap<usize, usize> =
             sel.iter().enumerate().map(|(l, &g)| (g, l)).collect();
 
         let mut nodes = Vec::new();
         for &gid in &sel {
-            let Some(n) = self.graph.node(NodeId(gid)) else {
-                continue;
-            };
+            let n = self.graph.node(NodeId(gid))?;
             nodes.push(NodeSpec {
                 type_id: n.node_type().to_string(),
                 config: n.to_json(),
@@ -43,14 +39,12 @@ impl OctansApp {
         let mut outputs: Vec<BoundarySpec> = Vec::new();
         for e in &all_edges {
             match (local.get(&e.from.0), local.get(&e.to.0)) {
-                // fully inside → internal edge
                 (Some(&lf), Some(&lt)) => edges.push(EdgeSpec {
                     from: lf,
                     from_port: e.from_port.to_string(),
                     to: lt,
                     to_port: e.to_port.to_string(),
                 }),
-                // fed from outside → boundary input
                 (None, Some(&lt))
                     if !inputs.iter().any(|b| b.node == lt && b.port == e.to_port) =>
                 {
@@ -60,7 +54,6 @@ impl OctansApp {
                         port: e.to_port.to_string(),
                     });
                 }
-                // consumed outside → boundary output
                 (Some(&lf), None)
                     if !outputs
                         .iter()
@@ -75,19 +68,29 @@ impl OctansApp {
                 _ => {}
             }
         }
-        // Unconnected required inputs and unconsumed outputs also become boundary ports (so the
-        // template is wireable even when captured from an island).
+        let mut defaults = Vec::new();
         for &gid in &sel {
             let l = local[&gid];
-            let Some(n) = self.graph.node(NodeId(gid)) else {
-                continue;
-            };
+            let n = self.graph.node(NodeId(gid))?;
             for p in n.inputs() {
                 let fed = all_edges
                     .iter()
                     .any(|e| e.to.0 == gid && e.to_port == p.name);
                 let listed = inputs.iter().any(|b| b.node == l && b.port == p.name);
-                if !fed && !listed && p.default.is_none() && !p.optional {
+                // A socketed (typed-into) value travels with the body instead of widening its
+                // boundary — it stays editable by re-capturing after a socket change.
+                if !fed && !listed {
+                    if let Some(value) = self.socket_json(NodeId(gid), p.name) {
+                        defaults.push(octans_core::DefaultSpec {
+                            node: l,
+                            port: p.name.to_string(),
+                            value,
+                        });
+                        continue;
+                    }
+                }
+                let socketed = self.graph.input_default(NodeId(gid), p.name).is_some();
+                if !fed && !listed && !socketed && p.default.is_none() && !p.optional {
                     inputs.push(BoundarySpec {
                         name: format!("{}_{l}", p.name),
                         node: l,
@@ -110,15 +113,35 @@ impl OctansApp {
             }
         }
 
-        let spec = BodySpec {
+        Some(BodySpec {
             nodes,
             edges,
             inputs,
             outputs,
+            defaults,
+        })
+    }
+
+    /// Capture the current selection as a new named template. Fails (with a toolbar message)
+    /// when a selected node's type has no serde factory — templates are data all the way down.
+    pub fn capture_selection(&mut self) {
+        let sel: Vec<usize> = self.sel_set.iter().copied().collect();
+        if sel.is_empty() {
+            self.edit_error = Some("nothing selected — shift-click nodes first".into());
+            return;
+        }
+        let Some(spec) = self.selection_spec(&sel) else {
+            self.edit_error = Some("selection includes a node that can't be templated".into());
+            return;
         };
         self.template_counter += 1;
         let name = format!("group{}", self.template_counter);
-        match GroupTemplate::from_spec(&name, spec.clone(), self.node_registry.clone()) {
+        match GroupTemplate::from_spec(
+            &name,
+            spec.clone(),
+            self.node_registry.clone(),
+            self.graph.registry(),
+        ) {
             Ok(_) => {
                 self.templates.push((name.clone(), spec));
                 self.edit_error = None;
@@ -133,7 +156,12 @@ impl OctansApp {
         let Some((name, spec)) = self.templates.get(idx).cloned() else {
             return;
         };
-        let tpl = match GroupTemplate::from_spec(&name, spec, self.node_registry.clone()) {
+        let tpl = match GroupTemplate::from_spec(
+            &name,
+            spec,
+            self.node_registry.clone(),
+            self.graph.registry(),
+        ) {
             Ok(t) => t,
             Err(e) => {
                 self.edit_error = Some(format!("{e:?}"));
@@ -182,7 +210,13 @@ impl OctansApp {
         count: usize,
     ) -> Option<Box<dyn Node>> {
         let (name, spec) = self.templates.iter().find(|(n, _)| n == template)?;
-        let tpl = GroupTemplate::from_spec(name, spec.clone(), self.node_registry.clone()).ok()?;
+        let tpl = GroupTemplate::from_spec(
+            name,
+            spec.clone(),
+            self.node_registry.clone(),
+            self.graph.registry(),
+        )
+        .ok()?;
         std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| -> Option<Box<dyn Node>> {
             match kind {
                 "map" => Some(Box::new(Map::group(&tpl))),
@@ -207,8 +241,20 @@ impl OctansApp {
         }
         let (na, sa) = self.templates.iter().find(|(n, _)| n == ta)?;
         let (nb, sb) = self.templates.iter().find(|(n, _)| n == tb)?;
-        let tpl_a = GroupTemplate::from_spec(na, sa.clone(), self.node_registry.clone()).ok()?;
-        let tpl_b = GroupTemplate::from_spec(nb, sb.clone(), self.node_registry.clone()).ok()?;
+        let tpl_a = GroupTemplate::from_spec(
+            na,
+            sa.clone(),
+            self.node_registry.clone(),
+            self.graph.registry(),
+        )
+        .ok()?;
+        let tpl_b = GroupTemplate::from_spec(
+            nb,
+            sb.clone(),
+            self.node_registry.clone(),
+            self.graph.registry(),
+        )
+        .ok()?;
         let (name_a, name_b) = (leak(na), leak(nb));
         std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
             let strat = octans_core::Strategy::builder()
@@ -229,8 +275,20 @@ impl OctansApp {
         }
         let (na, sa) = self.templates.iter().find(|(n, _)| n == ta)?;
         let (nb, sb) = self.templates.iter().find(|(n, _)| n == tb)?;
-        let tpl_a = GroupTemplate::from_spec(na, sa.clone(), self.node_registry.clone()).ok()?;
-        let tpl_b = GroupTemplate::from_spec(nb, sb.clone(), self.node_registry.clone()).ok()?;
+        let tpl_a = GroupTemplate::from_spec(
+            na,
+            sa.clone(),
+            self.node_registry.clone(),
+            self.graph.registry(),
+        )
+        .ok()?;
+        let tpl_b = GroupTemplate::from_spec(
+            nb,
+            sb.clone(),
+            self.node_registry.clone(),
+            self.graph.registry(),
+        )
+        .ok()?;
         let (name_a, name_b) = (leak(na), leak(nb));
         std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
             Box::new(
@@ -269,8 +327,14 @@ impl OctansApp {
             return;
         };
         let id = self.graph.add_boxed(node);
-        self.composite_branches
-            .insert(id.0, vec![na.clone(), nb.clone()]);
+        self.composite_branches.insert(
+            id.0,
+            crate::CompositeInfo {
+                kind: "branch_switch".into(),
+                branches: vec![na.clone(), nb.clone()],
+                count: 0,
+            },
+        );
         self.push_edit(EditAction::AddComposite {
             id: id.0,
             kind: "branch_switch".to_string(),
@@ -307,8 +371,14 @@ impl OctansApp {
         };
         let id = self.graph.add_boxed(node);
         self.strategies.push((id, handle));
-        self.composite_branches
-            .insert(id.0, vec![na.clone(), nb.clone()]);
+        self.composite_branches.insert(
+            id.0,
+            crate::CompositeInfo {
+                kind: "strategy".into(),
+                branches: vec![na.clone(), nb.clone()],
+                count: 0,
+            },
+        );
         self.push_edit(EditAction::AddComposite {
             id: id.0,
             kind: "strategy".to_string(),
@@ -339,7 +409,14 @@ impl OctansApp {
             return;
         };
         let id = self.graph.add_boxed(node);
-        self.composite_branches.insert(id.0, vec![name.clone()]);
+        self.composite_branches.insert(
+            id.0,
+            crate::CompositeInfo {
+                kind: kind.to_string(),
+                branches: vec![name.clone()],
+                count: self.loop_count,
+            },
+        );
         self.push_edit(EditAction::AddComposite {
             id: id.0,
             kind: kind.to_string(),
@@ -452,6 +529,48 @@ impl OctansApp {
                     make_branch_switch = true;
                 }
             });
+        }
+
+        // --- zones: each frame on the canvas is an editable body — sync it back ---
+        if !self.group_frames.is_empty() {
+            ui.separator();
+            ui.strong("zones");
+            let mut zone_action: Option<(&'static str, usize)> = None;
+            for (i, (name, members)) in self.group_frames.iter().enumerate() {
+                ui.horizontal(|ui| {
+                    ui.label(format!("⬛ {name}"));
+                    ui.weak(format!("{} nodes", members.len()));
+                    if ui
+                        .small_button("♻ sync")
+                        .on_hover_text(
+                            "re-capture this zone's nodes into its template and rebuild every                              composite using it (not undoable)",
+                        )
+                        .clicked()
+                    {
+                        zone_action = Some(("sync", i));
+                    }
+                    if ui
+                        .small_button("➕ sel")
+                        .on_hover_text("add the selected nodes to this zone")
+                        .clicked()
+                    {
+                        zone_action = Some(("add", i));
+                    }
+                    if ui
+                        .small_button("➖ sel")
+                        .on_hover_text("remove the selected nodes from this zone")
+                        .clicked()
+                    {
+                        zone_action = Some(("remove", i));
+                    }
+                });
+            }
+            match zone_action {
+                Some(("sync", i)) => self.sync_zone(i),
+                Some(("add", i)) => self.zone_add_selected(i),
+                Some(("remove", i)) => self.zone_remove_selected(i),
+                _ => {}
+            }
         }
 
         if capture {
@@ -670,11 +789,12 @@ mod tests {
             app.graph.node(sw).unwrap().node_type(),
             "octans.core.branch_switch"
         );
-        assert_eq!(
-            app.composite_branches.get(&sw.0),
-            Some(&vec!["group1".to_string(), "group2".to_string()]),
-            "branch tabs know their templates"
-        );
+        let info = app
+            .composite_branches
+            .get(&sw.0)
+            .expect("branch tabs know their templates");
+        assert_eq!(info.kind, "branch_switch");
+        assert_eq!(info.branches, ["group1", "group2"]);
         assert!(app.try_connect(cam, "frame", sw, "image_0"));
         // select defaults to 0 (invert); type 1 into the socket → identity branch.
         let e = app.engine.as_mut().unwrap();

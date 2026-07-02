@@ -124,6 +124,7 @@ fn eval_node(
 }
 
 /// Run `order` sequentially, returning every value produced. Used for `Map` group bodies.
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn run_order(
     nodes: &[Box<dyn Node>],
     edges: &[Edge],
@@ -131,24 +132,15 @@ pub(crate) fn run_order(
     locals: &mut [Box<dyn Any + Send>],
     ctx: &Context,
     injected: &Injected,
+    overrides: &Injected,
     timings: &mut Vec<(usize, Duration)>,
 ) -> Store {
     timings.clear();
-    let no_overrides: Injected = HashMap::new();
     let mut store: Store = HashMap::new();
     for &nid in order {
         let local: &mut dyn Any = &mut *locals[nid];
         let t0 = Instant::now();
-        let ev = eval_node(
-            nid,
-            nodes,
-            edges,
-            &store,
-            ctx,
-            local,
-            injected,
-            &no_overrides,
-        );
+        let ev = eval_node(nid, nodes, edges, &store, ctx, local, injected, overrides);
         timings.push((nid, t0.elapsed()));
         // Inside a Map lane, a skipped or faulting body node degrades gracefully: it simply
         // produces no outputs (the top-level tick is what surfaces faults/skips to the caller).

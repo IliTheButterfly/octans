@@ -78,6 +78,9 @@ pub struct BodySpec {
     pub edges: Vec<EdgeSpec>,
     pub inputs: Vec<BoundarySpec>,
     pub outputs: Vec<BoundarySpec>,
+    /// Per-instance socket values on body-internal ports (same shape as `GraphSpec.defaults`).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub defaults: Vec<DefaultSpec>,
 }
 
 type Factory = Box<dyn Fn(&serde_json::Value) -> Box<dyn Node> + Send + Sync>;
@@ -122,6 +125,11 @@ impl NodeRegistry {
 pub enum BuildError {
     UnknownNodeType(String),
     Connect(ConnectError),
+    /// A `defaults` entry names a missing node/port, or its type has no JSON deserializer.
+    BadDefault {
+        node: usize,
+        port: String,
+    },
 }
 
 impl Graph {

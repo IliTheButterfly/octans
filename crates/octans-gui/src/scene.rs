@@ -8,12 +8,16 @@ use octans_core::{
 use octans_nodes::*;
 use std::any::Any;
 
-/// A built scene: the graph + compiled engine, plus any `Strategy` nodes' handles (for the
-/// autotuner / live A/B).
+/// A built scene: the graph + compiled engine, plus editor metadata — strategy handles (Pyxis),
+/// data templates, composite→template registrations (branch tabs / fullscreen / zone sync), and
+/// group frames.
 pub struct Scene {
     pub graph: Graph,
     pub engine: Mira,
     pub strategies: Vec<(NodeId, StrategyHandle)>,
+    pub templates: Vec<(String, octans_core::BodySpec)>,
+    pub composites: std::collections::HashMap<usize, crate::CompositeInfo>,
+    pub frames: Vec<(String, Vec<usize>)>,
 }
 
 /// Which built-in scene to show.
@@ -24,15 +28,19 @@ pub enum SceneKind {
     Robustness,
     Strategy,
     Playground,
+    Branches,
+    Loops,
 }
 
 impl SceneKind {
-    pub const ALL: [SceneKind; 5] = [
+    pub const ALL: [SceneKind; 7] = [
         SceneKind::Tracker,
         SceneKind::Diagnostics,
         SceneKind::Robustness,
         SceneKind::Strategy,
         SceneKind::Playground,
+        SceneKind::Branches,
+        SceneKind::Loops,
     ];
 
     pub fn label(self) -> &'static str {
@@ -42,34 +50,50 @@ impl SceneKind {
             SceneKind::Robustness => "robustness",
             SceneKind::Strategy => "strategy",
             SceneKind::Playground => "playground",
+            SceneKind::Branches => "branches",
+            SceneKind::Loops => "loops",
         }
     }
     pub fn build(self) -> Scene {
-        let (graph, engine, strategies) = match self {
-            SceneKind::Tracker => {
-                let (g, e) = tracker();
-                (g, e, vec![])
+        match self {
+            SceneKind::Tracker => Scene::plain(tracker()),
+            SceneKind::Diagnostics => Scene::plain(diagnostics()),
+            SceneKind::Robustness => Scene::plain(robustness()),
+            SceneKind::Strategy => {
+                let (graph, engine, strategies) = strategy_scene();
+                Scene {
+                    graph,
+                    engine,
+                    strategies,
+                    templates: Vec::new(),
+                    composites: std::collections::HashMap::new(),
+                    frames: Vec::new(),
+                }
             }
-            SceneKind::Diagnostics => {
-                let (g, e) = diagnostics();
-                (g, e, vec![])
-            }
-            SceneKind::Robustness => {
-                let (g, e) = robustness();
-                (g, e, vec![])
-            }
-            SceneKind::Strategy => strategy_scene(),
-            SceneKind::Playground => {
-                let (g, e) = playground();
-                (g, e, vec![])
-            }
-        };
+            SceneKind::Playground => Scene::plain(playground()),
+            SceneKind::Branches => branches(),
+            SceneKind::Loops => loops(),
+        }
+    }
+}
+
+impl Scene {
+    fn plain((graph, engine): (Graph, Mira)) -> Scene {
         Scene {
             graph,
             engine,
-            strategies,
+            strategies: Vec::new(),
+            templates: Vec::new(),
+            composites: std::collections::HashMap::new(),
+            frames: Vec::new(),
         }
     }
+}
+
+fn std_factories() -> std::sync::Arc<octans_core::NodeRegistry> {
+    let mut f = octans_core::NodeRegistry::new();
+    crate::register_std_factories_all(&mut f);
+    std::sync::Arc::new(f)
 }
 
 /// Multi-camera tracker: MovingPoint → 3×(CameraSim → detect group) → Gather → Triangulate.
@@ -272,6 +296,192 @@ pub fn playground() -> (Graph, Mira) {
     (g, engine)
 }
 
+/// 🔀 BranchSwitch demo: a camera runs through an INVERT branch or a BLUR branch, chosen by a
+/// math chain (`floor(t/4) mod 2`) — the branch flips every 4 ticks. Open the switch (⛶ or
+/// double-click) to see the branches as tabs; the live one is dotted.
+pub fn branches() -> Scene {
+    use octans_core::{BodySpec, BranchSwitch, GroupTemplate, Value};
+    let facs = std_factories();
+    let mut reg = Registry::new();
+    register_primitives(&mut reg);
+    register_node_types(&mut reg);
+    let mut g = Graph::new(reg);
+
+    let body = |ty: &str, cfg: serde_json::Value| -> BodySpec {
+        serde_json::from_value(serde_json::json!({
+            "nodes": [ { "type": ty, "config": cfg } ],
+            "edges": [],
+            "inputs":  [ { "name": "image_0", "node": 0, "port": "image" } ],
+            "outputs": [ { "name": "image_0", "node": 0, "port": "image" } ],
+        }))
+        .unwrap()
+    };
+    let invert_t = body("octans.image.invert", serde_json::Value::Null);
+    let blur_t = body("octans.image.box_blur", serde_json::json!({ "radius": 3 }));
+    let ta =
+        GroupTemplate::from_spec("invert_t", invert_t.clone(), facs.clone(), g.registry()).unwrap();
+    let tb = GroupTemplate::from_spec("blur_t", blur_t.clone(), facs, g.registry()).unwrap();
+    let sw = BranchSwitch::builder()
+        .group("invert_t", &ta)
+        .group("blur_t", &tb)
+        .build();
+
+    let cam = g.add(SyntheticCamera {
+        w: 64,
+        h: 64,
+        blobs: vec![(20, 20, 6), (44, 40, 5)],
+    });
+    let t = g.add(Time);
+    let div = g.add(Math {
+        op: "divide".into(),
+    });
+    let flo = g.add(Math { op: "floor".into() });
+    let md = g.add(Math {
+        op: "modulo".into(),
+    });
+    let toi = g.add(FloatToInt);
+    let swn = g.add(sw);
+    let report = g.add(
+        LogFmt::info("branches", "tick {{t}} → branch {{b}}")
+            .arg::<f64>("t")
+            .arg::<u32>("b"),
+    );
+    g.set_input_default(div, "b", Value::new(4.0f64)).unwrap();
+    g.set_input_default(md, "b", Value::new(2.0f64)).unwrap();
+    g.connect(t, "value", div, "a").unwrap();
+    g.connect(div, "value", flo, "a").unwrap();
+    g.connect(flo, "value", md, "a").unwrap();
+    g.connect(md, "value", toi, "value").unwrap();
+    g.connect(toi, "value", swn, "select").unwrap();
+    g.connect(cam, "frame", swn, "image_0").unwrap();
+    g.connect(t, "value", report, "t").unwrap();
+    g.connect(toi, "value", report, "b").unwrap();
+
+    let engine = Mira::compile(&g).expect("branches scene compiles");
+    let mut composites = std::collections::HashMap::new();
+    composites.insert(
+        swn.0,
+        crate::CompositeInfo {
+            kind: "branch_switch".into(),
+            branches: vec!["invert_t".into(), "blur_t".into()],
+            count: 0,
+        },
+    );
+    Scene {
+        graph: g,
+        engine,
+        strategies: Vec::new(),
+        templates: vec![("invert_t".into(), invert_t), ("blur_t".into(), blur_t)],
+        composites,
+        frames: Vec::new(),
+    }
+}
+
+/// 🔁 Loops & feedback demo: a Fibonacci repeat zone (TWO loop-through values), a LoopIndex
+/// accumulator (Σ 0..5 = 10), an inlined group instance drawn as a FRAME, and a z⁻¹ feedback
+/// counter — all logged each tick.
+pub fn loops() -> Scene {
+    use octans_core::{BodySpec, GroupTemplate, Loop, TypeSpec, Value};
+    let facs = std_factories();
+    let mut reg = Registry::new();
+    register_primitives(&mut reg);
+    let mut g = Graph::new(reg);
+
+    // (a, b) → (a+b, a): boundary pairs a↔s, b↔t after name sorting.
+    let fib: BodySpec = serde_json::from_value(serde_json::json!({
+        "nodes": [
+            { "type": "octans.math.math", "config": { "op": "add" } },
+            { "type": "octans.math.math", "config": { "op": "add" } },
+            { "type": "octans.math.math", "config": { "op": "add" } },
+        ],
+        "edges": [
+            { "from": 0, "from_port": "value", "to": 2, "to_port": "a" },
+            { "from": 1, "from_port": "value", "to": 2, "to_port": "b" },
+        ],
+        "inputs":  [ { "name": "a", "node": 0, "port": "a" },
+                     { "name": "b", "node": 1, "port": "a" } ],
+        "outputs": [ { "name": "s", "node": 2, "port": "value" },
+                     { "name": "t", "node": 0, "port": "value" } ],
+    }))
+    .unwrap();
+    // acc' = acc + iteration (LoopIndex inside the body).
+    let acc: BodySpec = serde_json::from_value(serde_json::json!({
+        "nodes": [
+            { "type": "octans.core.loop_index" },
+            { "type": "octans.math.math", "config": { "op": "add" } },
+        ],
+        "edges": [ { "from": 0, "from_port": "value", "to": 1, "to_port": "b" } ],
+        "inputs":  [ { "name": "acc", "node": 1, "port": "a" } ],
+        "outputs": [ { "name": "acc_out", "node": 1, "port": "value" } ],
+    }))
+    .unwrap();
+    let fib_tpl = GroupTemplate::from_spec("fib", fib.clone(), facs.clone(), g.registry()).unwrap();
+    let acc_tpl = GroupTemplate::from_spec("acc", acc.clone(), facs.clone(), g.registry()).unwrap();
+
+    let one_a = g.add(FloatValue { value: 1.0 });
+    let one_b = g.add(FloatValue { value: 1.0 });
+    let fibl = g.add(Loop::group(3, &fib_tpl));
+    g.connect(one_a, "value", fibl, "a").unwrap();
+    g.connect(one_b, "value", fibl, "b").unwrap();
+
+    let zero = g.add(FloatValue { value: 0.0 });
+    let accl = g.add(Loop::group(5, &acc_tpl));
+    g.connect(zero, "value", accl, "acc").unwrap();
+
+    // the same fib body, inlined as a GROUP — drawn as a labeled frame on the canvas
+    let before = g.node_count();
+    let inst = g.add_group(&fib_tpl).unwrap();
+    let members: Vec<usize> = (before..g.node_count()).collect();
+    let (ia, pa) = inst.input("a");
+    let (ib, pb) = inst.input("b");
+    g.connect(one_a, "value", ia, pa).unwrap();
+    g.connect(one_b, "value", ib, pb).unwrap();
+
+    // z⁻¹ feedback counter: reader → +1 → writer
+    let (reader, writer) = g.add_feedback(TypeSpec::scalar("octans.f64"), Value::new(0.0f64));
+    let inc = g.add(Math { op: "add".into() });
+    g.set_input_default(inc, "b", Value::new(1.0f64)).unwrap();
+    g.connect(reader, "value", inc, "a").unwrap();
+    g.connect(inc, "value", writer, "value").unwrap();
+
+    let report = g.add(
+        LogFmt::info("loops", "fib={{s}}  Σidx={{x}}  counter={{c}}")
+            .arg::<f64>("s")
+            .arg::<f64>("x")
+            .arg::<f64>("c"),
+    );
+    g.connect(fibl, "s", report, "s").unwrap();
+    g.connect(accl, "acc_out", report, "x").unwrap();
+    g.connect(reader, "value", report, "c").unwrap();
+
+    let engine = Mira::compile(&g).expect("loops scene compiles");
+    let mut composites = std::collections::HashMap::new();
+    composites.insert(
+        fibl.0,
+        crate::CompositeInfo {
+            kind: "loop".into(),
+            branches: vec!["fib".into()],
+            count: 3,
+        },
+    );
+    composites.insert(
+        accl.0,
+        crate::CompositeInfo {
+            kind: "loop".into(),
+            branches: vec!["acc".into()],
+            count: 5,
+        },
+    );
+    Scene {
+        graph: g,
+        engine,
+        strategies: Vec::new(),
+        templates: vec![("fib".into(), fib), ("acc".into(), acc)],
+        composites,
+        frames: vec![("fib".into(), members)],
+    }
+}
+
 // --- tiny demo nodes for the robustness scene ---
 
 struct Const42;
@@ -350,6 +560,8 @@ mod tests {
             SceneKind::Tracker,
             SceneKind::Diagnostics,
             SceneKind::Strategy,
+            SceneKind::Branches,
+            SceneKind::Loops,
         ] {
             let mut s = kind.build();
             assert!(s.graph.node_count() > 0);
@@ -394,6 +606,93 @@ mod tests {
         assert_eq!(t2.faults.len(), 1, "the bomb faults");
         // bomb's consumer + the intermittent cascade skip on the even tick
         assert!(!t2.skipped.is_empty(), "skips cascade");
+    }
+
+    fn tick_out_f64(tick: &octans_core::Tick, node: NodeId, port: &str) -> Option<f64> {
+        tick.outputs().find_map(|(n, p, v)| {
+            (n == node && p == port)
+                .then_some(v)
+                .and_then(|v| v.downcast_ref::<f64>().copied())
+        })
+    }
+
+    #[test]
+    fn branches_scene_switches_branch_every_four_ticks() {
+        let mut s = SceneKind::Branches.build();
+        // metadata the editor consumes: templates + the composite registration (tabs/⛶/zones)
+        assert_eq!(s.templates.len(), 2);
+        let info = s.composites.values().next().expect("one composite");
+        assert_eq!(info.kind, "branch_switch");
+        assert_eq!(info.branches, vec!["invert_t", "blur_t"]);
+
+        let (sw, _) = s
+            .graph
+            .nodes()
+            .find(|(_, n)| n.node_type() == "octans.core.branch_switch")
+            .unwrap();
+        let feeder = s
+            .graph
+            .edges()
+            .find(|e| e.to == sw && e.to_port == "select")
+            .map(|e| (e.from, e.from_port))
+            .expect("select is wired");
+        let select_of = |tick: &octans_core::Tick| -> u32 {
+            tick.outputs()
+                .find_map(|(n, p, v)| {
+                    (n == feeder.0 && p == feeder.1).then(|| *v.downcast_ref::<u32>().unwrap())
+                })
+                .unwrap()
+        };
+
+        // floor(t/4) mod 2 with the clock starting at 1: ticks 1..=3 → branch 0, tick 5 → branch 1
+        let t1 = s.engine.run_tick(&s.graph);
+        assert!(t1.ok(), "{:?}", t1.faults);
+        assert_eq!(select_of(&t1), 0);
+        for _ in 0..3 {
+            s.engine.run_tick(&s.graph);
+        }
+        let t5 = s.engine.run_tick(&s.graph);
+        assert_eq!(select_of(&t5), 1, "branch flips after 4 ticks");
+    }
+
+    #[test]
+    fn loops_scene_fibs_accumulates_and_counts() {
+        let mut s = SceneKind::Loops.build();
+        assert_eq!(s.templates.len(), 2, "fib + acc templates");
+        assert_eq!(s.composites.len(), 2, "two loop composites");
+        assert!(s.composites.values().all(|i| i.kind == "loop"));
+        assert_eq!(s.frames.len(), 1, "the inlined fib group draws a frame");
+        assert_eq!(s.graph.feedbacks().count(), 1, "the feedback counter");
+
+        let loops: Vec<NodeId> = s
+            .graph
+            .nodes()
+            .filter(|(_, n)| n.node_type() == "octans.core.loop")
+            .map(|(id, _)| id)
+            .collect();
+        assert_eq!(loops.len(), 2);
+        let (reader, _, _) = s.graph.feedbacks().next().unwrap();
+
+        let t1 = s.engine.run_tick(&s.graph);
+        assert!(t1.ok(), "{:?}", t1.faults);
+        // fib: 3 iterations of (a,b)→(a+b,a) from (1,1) → s=5
+        let fib_s: Vec<f64> = loops
+            .iter()
+            .filter_map(|&l| tick_out_f64(&t1, l, "s"))
+            .collect();
+        assert_eq!(fib_s, vec![5.0]);
+        // LoopIndex accumulator: Σ 0..5 = 10
+        let acc: Vec<f64> = loops
+            .iter()
+            .filter_map(|&l| tick_out_f64(&t1, l, "acc_out"))
+            .collect();
+        assert_eq!(acc, vec![10.0]);
+        // feedback counter: the reader emits last tick's value → 0, 1, 2
+        assert_eq!(tick_out_f64(&t1, reader, "value"), Some(0.0));
+        let t2 = s.engine.run_tick(&s.graph);
+        assert_eq!(tick_out_f64(&t2, reader, "value"), Some(1.0));
+        let t3 = s.engine.run_tick(&s.graph);
+        assert_eq!(tick_out_f64(&t3, reader, "value"), Some(2.0));
     }
 
     #[test]

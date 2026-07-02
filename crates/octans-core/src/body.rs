@@ -40,6 +40,8 @@ pub(crate) struct Body {
     edges: OnceLock<Vec<Edge>>,
     pub inputs: Vec<Boundary>,
     pub outputs: Vec<Boundary>,
+    /// Per-instance socket values on internal ports (from `GroupBuilder::default_value`).
+    defaults: HashMap<(usize, &'static str), Value>,
 }
 
 impl Body {
@@ -81,6 +83,7 @@ impl Body {
             edges,
             inputs,
             outputs,
+            defaults: HashMap::new(),
         }
     }
 
@@ -139,6 +142,11 @@ impl Body {
             edges: OnceLock::new(),
             inputs,
             outputs,
+            defaults: gb
+                .defaults
+                .into_iter()
+                .map(|(n, p, v)| ((n, p), v))
+                .collect(),
         }
     }
 
@@ -200,6 +208,7 @@ impl Body {
             locals,
             ctx,
             injected,
+            &self.defaults,
             &mut timings,
         )
     }

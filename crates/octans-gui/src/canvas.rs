@@ -65,6 +65,29 @@ impl OctansApp {
             }
         }
 
+        // Shift+A (Blender's add menu) over the canvas, or right-click empty space: open the
+        // searchable add-menu at the cursor; the node lands where you clicked.
+        let shift_a = ui.input(|i| i.modifiers.shift && i.key_pressed(egui::Key::A));
+        if (resp.secondary_clicked() || (resp.hovered() && shift_a)) && self.expanded.is_none() {
+            if let Some(ptr) = resp
+                .hover_pos()
+                .or_else(|| ui.input(|i| i.pointer.hover_pos()))
+            {
+                let world = ((ptr - origin - self.camera.pan) / self.camera.zoom).to_pos2();
+                self.add_menu_at = Some((ptr, world));
+                self.add_menu_filter.clear();
+            }
+        }
+        // Esc: close the add-menu / clear the selection (Blender-style).
+        if ui.input(|i| i.key_pressed(egui::Key::Escape)) && self.expanded.is_none() {
+            if self.add_menu_at.is_some() {
+                self.add_menu_at = None;
+            } else {
+                self.selected = None;
+                self.sel_set.clear();
+            }
+        }
+
         painter.rect_filled(resp.rect, CornerRadius::ZERO, Color32::from_gray(20));
 
         let zoom = self.camera.zoom;
@@ -209,6 +232,7 @@ impl OctansApp {
         let pin_font = FontId::monospace((10.0 * zoom).max(6.0));
         let title_font = FontId::monospace((12.0 * zoom).max(7.0));
         let mut clicked: Option<NodeId> = None;
+        let mut expand: Option<usize> = None;
         let mut drag: Option<(NodeId, egui::Vec2)> = None;
         let mut drag_started: Option<NodeId> = None;
         let mut drag_stopped: Option<NodeId> = None;
@@ -240,6 +264,12 @@ impl OctansApp {
                     StrokeKind::Outside,
                 );
             }
+
+            // Blender-style category tint: a thin band under the title strip.
+            let band =
+                egui::Rect::from_min_max(r.min, pos2(r.max.x, (r.min.y + 4.0 * zoom).min(r.max.y)));
+            let cat = vn.label.split('.').nth(1).unwrap_or("misc");
+            painter.rect_filled(band, CornerRadius::same(4), type_color(cat));
 
             let faulted = self
                 .last_tick
@@ -327,6 +357,31 @@ impl OctansApp {
                 egui::Id::new(("node", vn.id.0)),
                 egui::Sense::click_and_drag(),
             );
+            // Composite nodes are boxes you can OPEN: ⛶ button / double-click → fullscreen tabs.
+            if self.composite_branches.contains_key(&vn.id.0) {
+                if resp.double_clicked() {
+                    expand = Some(vn.id.0);
+                }
+                let btn = egui::Rect::from_center_size(
+                    cam.to_screen(pos2(wr.right() - 9.0, wr.top() + 9.0), origin),
+                    egui::Vec2::splat(14.0 * zoom.max(0.7)),
+                );
+                painter.text(
+                    btn.center(),
+                    Align2::CENTER_CENTER,
+                    "⛶",
+                    FontId::proportional((11.0 * zoom).max(8.0)),
+                    Color32::from_gray(200),
+                );
+                let bresp = ui.interact(
+                    btn,
+                    egui::Id::new(("expand", vn.id.0)),
+                    egui::Sense::click(),
+                );
+                if bresp.clicked() {
+                    expand = Some(vn.id.0);
+                }
+            }
             if resp.drag_started() {
                 drag_started = Some(vn.id);
             }
@@ -379,6 +434,11 @@ impl OctansApp {
                     }
                 });
             }
+        }
+
+        if let Some(id) = expand {
+            self.expanded = Some(id);
+            self.branch_tab = 0;
         }
 
         // Apply selection after the loop. Shift-click toggles membership in the multi-selection
@@ -490,6 +550,59 @@ impl OctansApp {
         }
         if let Some((tnode, tport)) = disconnect {
             self.disconnect_edit(tnode, &tport);
+        }
+    }
+}
+
+impl OctansApp {
+    /// The Shift+A / right-click searchable add-menu — nodes land at the cursor (Blender-style).
+    pub(crate) fn add_menu_window(&mut self, ctx: &egui::Context) {
+        let Some((screen, world)) = self.add_menu_at else {
+            return;
+        };
+        let mut chosen: Option<&'static str> = None;
+        let mut open = true;
+        egui::Window::new("add node")
+            .open(&mut open)
+            .fixed_pos(screen)
+            .collapsible(false)
+            .resizable(false)
+            .default_width(240.0)
+            .show(ctx, |ui| {
+                let search = ui.text_edit_singleline(&mut self.add_menu_filter);
+                search.request_focus();
+                let filter = self.add_menu_filter.to_lowercase();
+                egui::ScrollArea::vertical()
+                    .max_height(300.0)
+                    .show(ui, |ui| {
+                        for (category, classes) in self.catalog.by_category() {
+                            for c in classes {
+                                if !filter.is_empty()
+                                    && !c.display_name.contains(&filter)
+                                    && !c.type_id.contains(&filter)
+                                {
+                                    continue;
+                                }
+                                let label = format!("{category} · {}", c.display_name);
+                                if ui.selectable_label(false, label).clicked() {
+                                    chosen = Some(c.type_id);
+                                }
+                            }
+                        }
+                    });
+            });
+        if let Some(type_id) = chosen {
+            if let Some(id) = self.add_node_from_catalog(type_id) {
+                self.manual_pos.insert(id.0, world);
+                self.relayout();
+                self.selected = Some(id);
+                self.sel_set.clear();
+                self.sel_set.insert(id.0);
+            }
+            self.add_menu_at = None;
+        }
+        if !open {
+            self.add_menu_at = None;
         }
     }
 }

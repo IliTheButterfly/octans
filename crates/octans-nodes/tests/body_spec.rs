@@ -13,6 +13,12 @@ fn factories() -> Arc<NodeRegistry> {
     Arc::new(f)
 }
 
+fn types() -> Registry {
+    let mut reg = Registry::new();
+    register_primitives(&mut reg);
+    reg
+}
+
 /// A data-defined "affine" group: value → (×2) → (+10), boundary in `x`, out `y`.
 fn affine_spec() -> BodySpec {
     serde_json::from_value(serde_json::json!({
@@ -35,7 +41,7 @@ fn affine_spec() -> BodySpec {
 
 #[test]
 fn body_spec_lowers_and_instantiates_independently() {
-    let tpl = GroupTemplate::from_spec("affine", affine_spec(), factories()).unwrap();
+    let tpl = GroupTemplate::from_spec("affine", affine_spec(), factories(), &types()).unwrap();
 
     let mut reg = Registry::new();
     register_primitives(&mut reg);
@@ -62,7 +68,7 @@ fn body_spec_group_runs_under_map_and_loop() {
     let facs = factories();
 
     // Map over the data-defined group: [1,2,3] → [12, 14, 16] (x*2+10), in parallel lanes.
-    let tpl = GroupTemplate::from_spec("affine", affine_spec(), facs.clone()).unwrap();
+    let tpl = GroupTemplate::from_spec("affine", affine_spec(), facs.clone(), &types()).unwrap();
     let mut reg = Registry::new();
     register_primitives(&mut reg);
     let mut g = Graph::new(reg);
@@ -73,7 +79,7 @@ fn body_spec_group_runs_under_map_and_loop() {
     g.connect(src, "items", map, "x").unwrap();
 
     // Loop over the data-defined group: apply x*2+10 three times to 1 → ((1·2+10)·2+10)·2+10 = 78.
-    let tpl2 = GroupTemplate::from_spec("affine", affine_spec(), facs).unwrap();
+    let tpl2 = GroupTemplate::from_spec("affine", affine_spec(), facs, &types()).unwrap();
     let one = g.add(FloatValue { value: 1.0 });
     let lp = g.add(Loop::group(3, &tpl2));
     g.connect(one, "value", lp, "x").unwrap();
@@ -98,7 +104,7 @@ fn body_spec_group_runs_under_map_and_loop() {
 fn from_spec_rejects_unknown_node_types_up_front() {
     let mut spec = affine_spec();
     spec.nodes[0].type_id = "octans.does.not_exist".into();
-    match GroupTemplate::from_spec("bad", spec, factories()) {
+    match GroupTemplate::from_spec("bad", spec, factories(), &types()) {
         Err(BuildError::UnknownNodeType(t)) => assert_eq!(t, "octans.does.not_exist"),
         other => panic!("expected UnknownNodeType, got {:?}", other.map(|_| ())),
     }
@@ -136,7 +142,7 @@ fn fib_spec() -> BodySpec {
 
 #[test]
 fn multi_value_loop_threads_all_pairs() {
-    let tpl = GroupTemplate::from_spec("fib", fib_spec(), factories()).unwrap();
+    let tpl = GroupTemplate::from_spec("fib", fib_spec(), factories(), &types()).unwrap();
     let mut reg = Registry::new();
     register_primitives(&mut reg);
     let mut g = Graph::new(reg);
@@ -170,7 +176,7 @@ fn loop_index_feeds_the_iteration_number() {
         "outputs": [ { "name": "acc_out", "node": 1, "port": "value" } ],
     }))
     .unwrap();
-    let tpl = GroupTemplate::from_spec("acc", spec, factories()).unwrap();
+    let tpl = GroupTemplate::from_spec("acc", spec, factories(), &types()).unwrap();
     let mut reg = Registry::new();
     register_primitives(&mut reg);
     let mut g = Graph::new(reg);
@@ -198,8 +204,8 @@ fn branch_switch_routes_whole_subgraphs_by_data() {
     }))
     .unwrap();
     let facs = factories();
-    let affine = GroupTemplate::from_spec("affine", affine_spec(), facs.clone()).unwrap();
-    let passthrough = GroupTemplate::from_spec("pass", pass, facs).unwrap();
+    let affine = GroupTemplate::from_spec("affine", affine_spec(), facs.clone(), &types()).unwrap();
+    let passthrough = GroupTemplate::from_spec("pass", pass, facs, &types()).unwrap();
 
     let sw = BranchSwitch::builder()
         .group("affine", &affine)
@@ -240,5 +246,45 @@ fn branch_switch_routes_whole_subgraphs_by_data() {
         t2.output(n, "y").unwrap().downcast_ref::<f64>(),
         Some(&5.0),
         "tick 2 → branch 1 (pass): 5+0"
+    );
+}
+
+/// `defaults` entries travel with the body: a socketed `b` on the add node arrives both through
+/// group inlining (as a real graph socket) and through `Loop`/`Map` bodies (as run overrides).
+#[test]
+fn body_spec_defaults_apply_in_instances_and_loops() {
+    let spec: BodySpec = serde_json::from_value(serde_json::json!({
+        "nodes": [ { "type": "octans.math.math", "config": { "op": "add" } } ],
+        "edges": [],
+        "inputs":  [ { "name": "x", "node": 0, "port": "a" } ],
+        "outputs": [ { "name": "y", "node": 0, "port": "value" } ],
+        "defaults": [ { "node": 0, "port": "b", "value": 10.0 } ],
+    }))
+    .unwrap();
+    let tpl = GroupTemplate::from_spec("plus10", spec, factories(), &types()).unwrap();
+
+    let mut reg = Registry::new();
+    register_primitives(&mut reg);
+    let mut g = Graph::new(reg);
+    let src = g.add(FloatValue { value: 5.0 });
+
+    // inlined instance: the default becomes an editor-visible socket on the placed node
+    let inst = g.add_group(&tpl).unwrap();
+    let (ia, pa) = inst.input("x");
+    g.connect(src, "value", ia, pa).unwrap();
+    assert!(g.input_default(ia, "b").is_some(), "socket materialized");
+
+    // loop body: 3 iterations of y = x + 10
+    let lp = g.add(Loop::group(3, &tpl));
+    g.connect(src, "value", lp, "x").unwrap();
+
+    let mut engine = Mira::compile(&g).unwrap();
+    let t = engine.run_tick(&g);
+    assert!(t.ok(), "{:?}", t.faults);
+    let (on, op) = inst.output("y");
+    assert_eq!(t.output(on, op).unwrap().downcast_ref::<f64>(), Some(&15.0));
+    assert_eq!(
+        t.output(lp, "y").unwrap().downcast_ref::<f64>(),
+        Some(&35.0)
     );
 }

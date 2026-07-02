@@ -40,6 +40,7 @@ pub struct GroupBuilder {
     pub(crate) portals: Vec<Portal>,
     pub(crate) boundary_in: HashMap<&'static str, (usize, &'static str)>,
     pub(crate) boundary_out: HashMap<&'static str, (usize, &'static str)>,
+    pub(crate) defaults: Vec<(usize, &'static str, Value)>,
 }
 
 impl GroupBuilder {
@@ -92,7 +93,16 @@ impl GroupBuilder {
                 to_port: e.to_port,
             });
         }
+        self.defaults
+            .extend(sub.defaults.into_iter().map(|(n, p, v)| (n + base, p, v)));
         GroupInstance::from_boundaries(base, sub.boundary_in, sub.boundary_out)
+    }
+
+    /// Give a child's unconnected input a per-instance value (the group-body analogue of the
+    /// editor's "typed into the socket"). Wins over the port-spec default; an internal edge or
+    /// boundary feed to the same port wins over it.
+    pub fn default_value(&mut self, node: NodeId, port: &'static str, value: Value) {
+        self.defaults.push((node.0, port, value));
     }
 
     /// Declare a boundary **input**: the group input `name` feeds child `node`'s `port`.
@@ -131,19 +141,45 @@ impl GroupTemplate {
         name: &str,
         spec: crate::serial::BodySpec,
         factories: std::sync::Arc<crate::serial::NodeRegistry>,
+        registry: &crate::registry::Registry,
     ) -> Result<GroupTemplate, crate::serial::BuildError> {
         fn leak(s: &str) -> &'static str {
             Box::leak(s.to_string().into_boxed_str())
         }
 
         // Validate every node type once, so instantiation can't fail on an unknown type.
+        let mut built = Vec::with_capacity(spec.nodes.len());
         for n in &spec.nodes {
-            if factories.build(&n.type_id, &n.config).is_none() {
-                return Err(crate::serial::BuildError::UnknownNodeType(
-                    n.type_id.clone(),
-                ));
+            match factories.build(&n.type_id, &n.config) {
+                Some(b) => built.push(b),
+                None => {
+                    return Err(crate::serial::BuildError::UnknownNodeType(
+                        n.type_id.clone(),
+                    ))
+                }
             }
         }
+
+        // Deserialize socket defaults eagerly (they need the type registry; the replay closure
+        // must stay infallible).
+        let mut defaults: Vec<(usize, &'static str, Value)> = Vec::new();
+        for d in &spec.defaults {
+            let value = built
+                .get(d.node)
+                .and_then(|n| n.inputs().into_iter().find(|p| p.name == d.port))
+                .and_then(|p| registry.deserializer(p.ty.id))
+                .and_then(|de| de(&d.value));
+            match value {
+                Some(v) => defaults.push((d.node, leak(&d.port), v)),
+                None => {
+                    return Err(crate::serial::BuildError::BadDefault {
+                        node: d.node,
+                        port: d.port.clone(),
+                    })
+                }
+            }
+        }
+        drop(built);
 
         // Pre-leak names so the replay closure is allocation-light and infallible.
         let nodes: Vec<(String, serde_json::Value)> = spec
@@ -184,6 +220,9 @@ impl GroupTemplate {
                 }
                 for &(name, node, port) in &outputs {
                     gb.output(name, NodeId(node), port);
+                }
+                for (node, port, value) in &defaults {
+                    gb.default_value(NodeId(*node), port, value.clone());
                 }
             }),
         })
@@ -258,6 +297,10 @@ impl Graph {
                 e.to_port,
             )?;
             self.edges.push(edge);
+        }
+        // Inlining turns builder defaults into ordinary editor sockets on the placed nodes.
+        for (n, p, v) in sub.defaults {
+            self.set_input_default(NodeId(n + base), p, v)?;
         }
 
         Ok(GroupInstance::from_boundaries(

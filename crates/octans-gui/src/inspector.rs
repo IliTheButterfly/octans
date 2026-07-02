@@ -261,8 +261,14 @@ impl OctansApp {
                 // Composite nodes (map/loop/strategy/branch switch): show their template bodies
                 // as TABS — the Mindstorms-style "see the branches" view, and how you look
                 // inside a group-backed node.
-                if let Some(branches) = self.composite_branches.get(&sel.0).cloned() {
-                    ui.strong("branches");
+                if let Some(info) = self.composite_branches.get(&sel.0).cloned() {
+                    let branches = info.branches.clone();
+                    ui.horizontal(|ui| {
+                        ui.strong("branches");
+                        if ui.button("⛶ fullscreen").clicked() {
+                            self.expanded = Some(sel.0);
+                        }
+                    });
                     ui.horizontal(|ui| {
                         for (i, name) in branches.iter().enumerate() {
                             if ui.selectable_label(self.branch_tab == i, name).clicked() {

@@ -19,6 +19,7 @@ pub mod scene;
 pub mod schedule;
 pub mod templates;
 pub mod viewport;
+pub mod zone;
 
 use eframe::egui;
 use octans_core::{
@@ -30,6 +31,8 @@ use std::collections::{HashMap, HashSet, VecDeque};
 use std::sync::Arc;
 use std::time::Duration;
 
+pub(crate) use octans_nodes::register_std_factories as register_std_factories_all;
+
 /// Format a duration compactly (ms above 1ms, else µs). Shared by the profiler/schedule panels.
 pub(crate) fn fmt_dur(d: Duration) -> String {
     let us = d.as_secs_f64() * 1e6;
@@ -38,6 +41,16 @@ pub(crate) fn fmt_dur(d: Duration) -> String {
     } else {
         format!("{us:.1} µs")
     }
+}
+
+/// What backs a placed composite node (map/loop/strategy/branch switch): its kind, the
+/// template(s) behind each branch, and the loop count — enough to rebuild it (redo, zone sync)
+/// and to render its branches as tabs.
+#[derive(Clone)]
+pub struct CompositeInfo {
+    pub kind: String,
+    pub branches: Vec<String>,
+    pub count: usize,
 }
 
 /// Run-control mode.
@@ -247,9 +260,14 @@ pub struct OctansApp {
     /// Visible group frames: template name + the member node ids of one instantiation.
     pub(crate) group_frames: Vec<(String, Vec<usize>)>,
     /// Which templates back a composite node (map/loop/strategy/branch_switch), for the tab view.
-    pub(crate) composite_branches: HashMap<usize, Vec<String>>,
-    /// Selected tab in the inspector's branch view.
+    pub(crate) composite_branches: HashMap<usize, CompositeInfo>,
+    /// Selected tab in the branch views.
     pub(crate) branch_tab: usize,
+    /// Composite node currently opened fullscreen (branch tabs over the whole window).
+    pub(crate) expanded: Option<usize>,
+    /// The Shift+A / right-click add-menu: `(screen pos, world pos)` where it opened.
+    pub(crate) add_menu_at: Option<(egui::Pos2, egui::Pos2)>,
+    pub(crate) add_menu_filter: String,
     pub(crate) template_counter: usize,
     pub(crate) loop_count: usize,
     /// Variant pickers for strategy-from-templates.
@@ -302,6 +320,10 @@ impl OctansApp {
             history: HashMap::new(),
             textures: HashMap::new(),
             strategies: scene.strategies,
+            group_frames: scene.frames,
+            composite_branches: scene.composites,
+            template_counter: scene.templates.len(),
+            templates: scene.templates,
             tune_results: HashMap::new(),
             tune_warmup: 2,
             tune_trials: 5,
@@ -323,11 +345,10 @@ impl OctansApp {
             vp_pitch: 0.4,
             vp_scale: 40.0,
             sel_set: HashSet::new(),
-            templates: Vec::new(),
-            group_frames: Vec::new(),
-            composite_branches: HashMap::new(),
             branch_tab: 0,
-            template_counter: 0,
+            expanded: None,
+            add_menu_at: None,
+            add_menu_filter: String::new(),
             loop_count: 3,
             strat_a: 0,
             strat_b: 0,
@@ -688,6 +709,10 @@ impl OctansApp {
         self.engine = Some(scene.engine);
         self.compile_error = None;
         self.strategies = scene.strategies;
+        self.templates = scene.templates;
+        self.group_frames = scene.frames;
+        self.composite_branches = scene.composites;
+        self.template_counter = self.templates.len();
         self.scene_kind = kind;
         self.run = RunState::Stopped;
         self.accumulator = 0.0;
@@ -752,6 +777,10 @@ impl OctansApp {
                     ("drag background / scroll", "pan / zoom · F fits the graph"),
                     ("drag output pin → input pin", "connect (type-checked)"),
                     ("right-click input pin", "disconnect"),
+                    ("Shift+A / right-click canvas", "add-node menu at the cursor (searchable)"),
+                    ("⛶ / double-click composite", "fullscreen a loop/switch/map/strategy: tabs per branch (● = ran last tick), ⇩ unfold into canvas"),
+                    ("♻ sync (zones list)", "re-capture a frame's nodes into its template and rebuild every composite using it (not undoable); ➕/➖ adjust membership"),
+                    ("Esc", "close fullscreen/add menu · clear selection"),
                     ("Delete", "delete the selected node"),
                     ("Ctrl+D", "duplicate the selected node"),
                     ("Ctrl+Z / Ctrl+Shift+Z", "undo / redo"),
@@ -762,6 +791,8 @@ impl OctansApp {
                     ("🔁 loop", "multi-value repeat zone: in/out boundaries pair by name-order; place a loop_index node inside for the iteration"),
                     ("Pyxis panel", "live A/B variants + ⏱ Tune benchmarks them on this machine"),
                     ("File menu", "save / load graph + layout + templates"),
+                    ("scene: branches", "demo — a BranchSwitch flips invert/blur every 4 ticks; open it fullscreen to watch the ● move"),
+                    ("scene: loops", "demo — fib repeat zone, loop_index accumulator, a z⁻¹ counter, and a `fib` zone frame to edit + ♻ sync"),
                 ] {
                     ui.horizontal(|ui| {
                         ui.monospace(format!("{k:<26}"));
@@ -934,6 +965,8 @@ impl eframe::App for OctansApp {
         self.inspector_window(ctx);
         self.palette_window(ctx);
         self.viewport_window(ctx);
+        self.expanded_window(ctx);
+        self.add_menu_window(ctx);
         self.help_window(ctx);
 
         // Delete the selected node with the Delete key (unless a text field has focus).

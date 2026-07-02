@@ -298,7 +298,14 @@ impl OctansApp {
                     if let Some(tb) = template_b {
                         branches.push(tb.clone());
                     }
-                    self.composite_branches.insert(*id, branches);
+                    self.composite_branches.insert(
+                        *id,
+                        crate::CompositeInfo {
+                            kind: kind.clone(),
+                            branches,
+                            count: *count,
+                        },
+                    );
                 } else {
                     self.graph.remove_node(NodeId(*id));
                     self.manual_pos.remove(id);
