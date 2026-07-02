@@ -1957,6 +1957,7 @@ dependencies = [
  "eframe",
  "env_logger",
  "log",
+ "octans-codegen",
  "octans-core",
  "octans-nodes",
  "serde_json",

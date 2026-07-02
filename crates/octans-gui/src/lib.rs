@@ -17,6 +17,7 @@ pub mod pyxis;
 pub mod scene;
 pub mod schedule;
 pub mod templates;
+pub mod viewport;
 
 use eframe::egui;
 use octans_core::{
@@ -234,6 +235,10 @@ pub struct OctansApp {
     /// Last known canvas size (for fit-view).
     pub(crate) canvas_size: egui::Vec2,
     pub(crate) show_help: bool,
+    pub(crate) show_viewport: bool,
+    pub(crate) vp_yaw: f32,
+    pub(crate) vp_pitch: f32,
+    pub(crate) vp_scale: f32,
 
     // structural editing: selection set + data-defined group templates
     pub(crate) sel_set: HashSet<usize>,
@@ -306,6 +311,10 @@ impl OctansApp {
             io_status: None,
             canvas_size: egui::vec2(800.0, 600.0),
             show_help: false,
+            show_viewport: false,
+            vp_yaw: 0.6,
+            vp_pitch: 0.4,
+            vp_scale: 40.0,
             sel_set: HashSet::new(),
             templates: Vec::new(),
             template_counter: 0,
@@ -338,6 +347,16 @@ impl OctansApp {
         self.io_status = Some(match res {
             Ok(()) => format!("saved → {}", self.graph_path),
             Err(e) => format!("save failed: {e}"),
+        });
+    }
+
+    /// Emit Rust builder source for the current graph (octans-codegen) beside `graph_path`.
+    pub(crate) fn export_rust(&mut self) {
+        let src = octans_codegen::emit_rust(&self.graph.to_spec());
+        let path = format!("{}.rs", self.graph_path.trim_end_matches(".json"));
+        self.io_status = Some(match std::fs::write(&path, src) {
+            Ok(()) => format!("exported → {path}"),
+            Err(e) => format!("export failed: {e}"),
         });
     }
 
@@ -676,6 +695,7 @@ impl OctansApp {
     fn toolbar_ui(&mut self, ui: &mut egui::Ui) {
         let mut do_save = false;
         let mut do_load = false;
+        let mut do_export = false;
         ui.horizontal(|ui| {
             ui.menu_button("File", |ui| {
                 ui.horizontal(|ui| {
@@ -688,6 +708,14 @@ impl OctansApp {
                 }
                 if ui.button("📂 Load").clicked() {
                     do_load = true;
+                    ui.close_menu();
+                }
+                if ui
+                    .button("🦀 Export Rust")
+                    .on_hover_text("emit builder source for this graph (Canopus path)")
+                    .clicked()
+                {
+                    do_export = true;
                     ui.close_menu();
                 }
             });
@@ -755,6 +783,7 @@ impl OctansApp {
             ui.separator();
             ui.checkbox(&mut self.show_latency_overlay, "latency overlay");
             ui.toggle_value(&mut self.show_palette, "🎨 palette");
+            ui.toggle_value(&mut self.show_viewport, "🧊 3D");
             ui.toggle_value(&mut self.show_help, "❓");
             if let Some(err) = &self.compile_error {
                 ui.separator();
@@ -777,6 +806,9 @@ impl OctansApp {
         }
         if do_load {
             self.load_graph();
+        }
+        if do_export {
+            self.export_rust();
         }
     }
 }
@@ -819,6 +851,7 @@ impl eframe::App for OctansApp {
         egui::CentralPanel::default().show(ctx, |ui| self.canvas_ui(ui));
         self.inspector_window(ctx);
         self.palette_window(ctx);
+        self.viewport_window(ctx);
         self.help_window(ctx);
 
         // Delete the selected node with the Delete key (unless a text field has focus).

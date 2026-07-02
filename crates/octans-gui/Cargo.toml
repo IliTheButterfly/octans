@@ -9,6 +9,7 @@ description = "Octans realtime graph visualizer (read-only) — egui/eframe glow
 [dependencies]
 octans-core = { path = "../octans-core" }
 octans-nodes = { path = "../octans-nodes" }
+octans-codegen = { path = "../octans-codegen" }
 # glow (OpenGL, no discrete GPU needed) + the Linux backends, but WITHOUT accesskit: its startup
 # connect to the a11y D-Bus can block the first frame on a cold bus (the window then shows as "not
 # responding" on first launch). default-features=false also keeps wgpu out (it's not default anyway).
