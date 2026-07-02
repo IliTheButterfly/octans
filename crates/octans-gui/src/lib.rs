@@ -755,7 +755,11 @@ impl OctansApp {
                     ("Delete", "delete the selected node"),
                     ("Ctrl+D", "duplicate the selected node"),
                     ("Ctrl+Z / Ctrl+Shift+Z", "undo / redo"),
-                    ("🎨 palette", "search + add nodes; gather/scatter/switch with type & arity; templates → group / ∥ map / 🔁 loop / ⚖ strategy"),
+                    ("🎨 palette", "search + add nodes; gather/scatter/switch/feedback with type & arity; templates → group / ∥ map / 🔁 loop / ⚖ strategy / 🔀 branch switch"),
+                    ("group frames", "instantiated templates draw a labeled frame; 'peek inside' previews a template's body"),
+                    ("🔀 branch switch", "select a branch-switch node → inspector shows its branches as TABS; the `select` socket picks which runs"),
+                    ("➕ feedback", "z⁻¹ pair (dashed purple arc): reader emits last tick's written value; delete either end removes the pair"),
+                    ("🔁 loop", "multi-value repeat zone: in/out boundaries pair by name-order; place a loop_index node inside for the iteration"),
                     ("Pyxis panel", "live A/B variants + ⏱ Tune benchmarks them on this machine"),
                     ("File menu", "save / load graph + layout + templates"),
                 ] {

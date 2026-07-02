@@ -100,7 +100,9 @@ returns, `#[param]` defaults) · `#[derive(NodeParams)]` property schemas (docs 
 sliders, enum dropdowns) · connect-time type checking · `Mira` interpreter · level-parallel
 scheduler · `Map` (data-parallel fan-out) · groups (flatten) — **as closures or as data**
 (`BodySpec` + `GroupTemplate::from_spec`) · `Loop` (bounded iteration / repeat zones) · `Switch` ·
-`Gather`/`Scatter` (incl. runtime-typed `new_dyn`) · portals (z⁻¹ feedback) · per-instance local +
+`Gather`/`Scatter` (incl. runtime-typed `new_dyn`) · `BranchSwitch` (data-selected control-flow
+branches) · `LoopIndex` (repeat-zone iteration source) · first-class feedback pairs
+(introspectable + serialized) · portals (z⁻¹ feedback) · per-instance local +
 shared context state · fault isolation (a panicking node never kills a tick) · missing-data skips ·
 compile-time validation · always-on profiler · `Strategy` variant groups · **Pyxis** autotuner
 (benchmark + differential-verify + select) · diagnostics (`Log`/`LogFmt`/`Probe`) · record/replay
@@ -117,13 +119,16 @@ wires) · play/step/stop · profiler, parallel-schedule + critical-path, log, fa
 visualization · image/value inspector with sparklines · schema-driven property panels · palette
 with search + element-type/arity pickers · add/wire/move/delete/duplicate · undo/redo · save/load
 (GraphSpec + layout + templates) · **structural editing**: shift-select → capture as template →
-instantiate as group, `Map`, `Loop`, or a two-variant `Strategy` — then tune it with Pyxis, live.
+instantiate as group (drawn as a labeled FRAME), `Map`, multi-value `Loop` (repeat zone with
+`loop_index`), a two-variant `Strategy` (Pyxis-tunable), or a Mindstorms-style 🔀 `BranchSwitch`
+whose branches show as inspector TABS · template "peek inside" previews · ➕ feedback places a z⁻¹
+pair drawn as a dashed arc.
 
 ## Roadmap
 
 - GPU (wgpu) backend → CPU-vs-GPU become autotuned `Strategy` variants
 - Optimized codegen (Canopus: inline node bodies) and a JIT tier (Vega)
-- Portal serialization; state-preserving recompile for live edits
+- State-preserving recompile for live edits; entering a group frame to edit in place
 - 3D tracker viewport; per-instance port-default editing
 - Real camera input nodes → the tracker on live hardware
 
