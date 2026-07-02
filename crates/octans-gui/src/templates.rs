@@ -188,6 +188,69 @@ impl OctansApp {
         }
     }
 
+    /// Build a Strategy whose variants are two named templates (used by placement and by redo).
+    /// Construction is wrapped in catch_unwind: the builder asserts matching boundary signatures,
+    /// and a mismatch must surface as an error message, not a crash.
+    pub(crate) fn build_strategy(
+        &self,
+        ta: &str,
+        tb: &str,
+    ) -> Option<(Box<dyn Node>, octans_core::StrategyHandle)> {
+        fn leak(s: &str) -> &'static str {
+            Box::leak(s.to_string().into_boxed_str())
+        }
+        let (na, sa) = self.templates.iter().find(|(n, _)| n == ta)?;
+        let (nb, sb) = self.templates.iter().find(|(n, _)| n == tb)?;
+        let tpl_a = GroupTemplate::from_spec(na, sa.clone(), self.node_registry.clone()).ok()?;
+        let tpl_b = GroupTemplate::from_spec(nb, sb.clone(), self.node_registry.clone()).ok()?;
+        let (name_a, name_b) = (leak(na), leak(nb));
+        std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            let strat = octans_core::Strategy::builder()
+                .group(name_a, &tpl_a)
+                .group(name_b, &tpl_b)
+                .build();
+            let handle = strat.handle();
+            (Box::new(strat) as Box<dyn Node>, handle)
+        }))
+        .ok()
+    }
+
+    /// Place a Strategy over templates `a`/`b` (recorded, undoable; shows up in the Pyxis panel).
+    pub fn add_strategy(&mut self, a: usize, b: usize) {
+        if a == b {
+            self.edit_error = Some("pick two different templates".into());
+            return;
+        }
+        let (Some((na, sa)), Some((nb, sb))) = (self.templates.get(a), self.templates.get(b))
+        else {
+            return;
+        };
+        let names = |v: &[BoundarySpec]| {
+            let mut n: Vec<String> = v.iter().map(|b| b.name.clone()).collect();
+            n.sort();
+            n
+        };
+        if names(&sa.inputs) != names(&sb.inputs) || names(&sa.outputs) != names(&sb.outputs) {
+            self.edit_error = Some("strategy variants need matching boundary port names".into());
+            return;
+        }
+        let (na, nb) = (na.clone(), nb.clone());
+        let Some((node, handle)) = self.build_strategy(&na, &nb) else {
+            self.edit_error = Some("variants' port types don't match".into());
+            return;
+        };
+        let id = self.graph.add_boxed(node);
+        self.strategies.push((id, handle));
+        self.push_edit(EditAction::AddComposite {
+            id: id.0,
+            kind: "strategy".to_string(),
+            template: na,
+            count: 0,
+            template_b: Some(nb),
+        });
+        self.rebuild_after_edit();
+    }
+
     /// Place a Map or Loop over template `idx` as a single node (recorded, undoable).
     pub fn add_composite(&mut self, kind: &str, idx: usize) {
         let Some((name, spec)) = self.templates.get(idx).cloned() else {
@@ -212,6 +275,7 @@ impl OctansApp {
             kind: kind.to_string(),
             template: name,
             count: self.loop_count,
+            template_b: None,
         });
         self.rebuild_after_edit();
     }
@@ -270,8 +334,44 @@ impl OctansApp {
             });
         }
 
+        // strategy-from-templates: pick two variants with matching boundaries
+        let mut make_strategy = false;
+        if self.templates.len() >= 2 {
+            ui.horizontal(|ui| {
+                ui.label("⚖");
+                let names: Vec<&str> = self.templates.iter().map(|(n, _)| n.as_str()).collect();
+                self.strat_a = self.strat_a.min(names.len() - 1);
+                self.strat_b = self.strat_b.min(names.len() - 1);
+                egui::ComboBox::from_id_salt("strat-a")
+                    .selected_text(names[self.strat_a].to_string())
+                    .show_ui(ui, |ui| {
+                        for (i, n) in names.iter().enumerate() {
+                            ui.selectable_value(&mut self.strat_a, i, *n);
+                        }
+                    });
+                ui.label("vs");
+                egui::ComboBox::from_id_salt("strat-b")
+                    .selected_text(names[self.strat_b].to_string())
+                    .show_ui(ui, |ui| {
+                        for (i, n) in names.iter().enumerate() {
+                            ui.selectable_value(&mut self.strat_b, i, *n);
+                        }
+                    });
+                if ui
+                    .button("➕ strategy")
+                    .on_hover_text("a tunable node with these two variants (see Pyxis panel)")
+                    .clicked()
+                {
+                    make_strategy = true;
+                }
+            });
+        }
+
         if capture {
             self.capture_selection();
+        }
+        if make_strategy {
+            self.add_strategy(self.strat_a, self.strat_b);
         }
         match action {
             Some(("group", i)) => self.instantiate_template(i),
@@ -377,6 +477,89 @@ mod tests {
         assert_eq!(app.graph.node(lp).unwrap().node_type(), TOMBSTONE_TYPE);
         app.redo();
         assert_eq!(app.graph.node(lp).unwrap().node_type(), "octans.core.loop");
+    }
+
+    #[test]
+    fn strategy_from_templates_is_tunable_and_switchable() {
+        let mut app = OctansApp::from_scene(SceneKind::Diagnostics);
+        let cam = octans_core::NodeId(0);
+
+        // Two rival single-node detect templates with identical boundaries (image_0 in/out):
+        // an invert, and a gamma(1.0) which is the identity.
+        let inv = app.add_node_from_catalog("octans.image.invert").unwrap();
+        assert!(app.try_connect(cam, "frame", inv, "image"));
+        app.sel_set.insert(inv.0);
+        app.capture_selection();
+        app.sel_set.clear();
+        let gam = app.add_node_from_catalog("octans.image.gamma").unwrap();
+        assert!(app.try_connect(cam, "frame", gam, "image"));
+        app.sel_set.insert(gam.0);
+        app.capture_selection();
+        app.sel_set.clear();
+        assert_eq!(app.templates.len(), 2, "{:?}", app.edit_error);
+
+        app.add_strategy(0, 1);
+        assert!(app.edit_error.is_none(), "{:?}", app.edit_error);
+        assert_eq!(app.strategies.len(), 1, "shows up in the Pyxis panel");
+        let (sid, handle) = app.strategies[0].clone();
+        assert!(app.try_connect(cam, "frame", sid, "image_0"));
+
+        // Variant 0 (invert) and variant 1 (gamma=identity) produce different images.
+        let engine = app.engine.as_mut().expect("compiles");
+        let t0 = engine.run_tick(&app.graph);
+        let inv_px = t0
+            .output(sid, "image_0")
+            .unwrap()
+            .downcast_ref::<octans_nodes::Image>()
+            .unwrap()
+            .px
+            .clone();
+        let src_px = t0
+            .output(cam, "frame")
+            .unwrap()
+            .downcast_ref::<octans_nodes::Image>()
+            .unwrap()
+            .px
+            .clone();
+        assert!(inv_px.iter().zip(&src_px).all(|(&a, &s)| a == 255 - s));
+
+        handle.select(1);
+        let t1 = app.engine.as_mut().unwrap().run_tick(&app.graph);
+        let gam_px = t1
+            .output(sid, "image_0")
+            .unwrap()
+            .downcast_ref::<octans_nodes::Image>()
+            .unwrap()
+            .px
+            .clone();
+        assert_eq!(gam_px, src_px, "gamma(1.0) variant is the identity");
+
+        // Undo removes the strategy node AND its Pyxis registration.
+        app.undo(); // the cam→strategy wire
+        app.undo(); // the strategy itself
+        assert!(app.strategies.is_empty());
+        assert_eq!(app.graph.node(sid).unwrap().node_type(), TOMBSTONE_TYPE);
+    }
+
+    #[test]
+    fn strategy_guard_rejects_mismatched_boundaries() {
+        let mut app = OctansApp::from_scene(SceneKind::Diagnostics);
+        let inv = app.add_node_from_catalog("octans.image.invert").unwrap();
+        app.sel_set.insert(inv.0);
+        app.capture_selection();
+        app.sel_set.clear();
+        let m = app.add_node_from_catalog("octans.math.math").unwrap();
+        app.sel_set.insert(m.0);
+        app.capture_selection();
+        assert_eq!(app.templates.len(), 2);
+
+        app.add_strategy(0, 1); // image boundary vs value boundary → refused
+        assert!(app
+            .edit_error
+            .as_deref()
+            .unwrap_or("")
+            .contains("matching boundary"));
+        assert!(app.strategies.is_empty());
     }
 
     #[test]

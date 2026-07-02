@@ -63,13 +63,14 @@ pub enum EditAction {
         nodes: Vec<(usize, String, Value)>,
         edges: Vec<EdgeRec>,
     },
-    /// A Map/Loop placed over a named template. Redo rebuilds it from the template's BodySpec
-    /// (kept in the app's template list), so the closure-carrying node is reproducible.
+    /// A Map/Loop/Strategy placed over named template(s). Redo rebuilds it from the templates'
+    /// BodySpecs (kept in the app's template list), so the closure-carrying node is reproducible.
     AddComposite {
         id: usize,
         kind: String,
         template: String,
         count: usize,
+        template_b: Option<String>,
     },
 }
 
@@ -223,14 +224,24 @@ impl OctansApp {
                 kind,
                 template,
                 count,
+                template_b,
             } => {
                 if forward {
-                    if let Some(node) = self.build_composite(kind, template, *count) {
+                    if kind == "strategy" {
+                        if let Some(tb) = template_b {
+                            if let Some((node, handle)) = self.build_strategy(template, tb) {
+                                self.graph.replace_node(NodeId(*id), node);
+                                self.strategies.retain(|(n, _)| n.0 != *id);
+                                self.strategies.push((NodeId(*id), handle));
+                            }
+                        }
+                    } else if let Some(node) = self.build_composite(kind, template, *count) {
                         self.graph.replace_node(NodeId(*id), node);
                     }
                 } else {
                     self.graph.remove_node(NodeId(*id));
                     self.manual_pos.remove(id);
+                    self.strategies.retain(|(n, _)| n.0 != *id);
                 }
             }
         }

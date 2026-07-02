@@ -239,6 +239,9 @@ pub struct OctansApp {
     pub(crate) templates: Vec<(String, BodySpec)>,
     pub(crate) template_counter: usize,
     pub(crate) loop_count: usize,
+    /// Variant pickers for strategy-from-templates.
+    pub(crate) strat_a: usize,
+    pub(crate) strat_b: usize,
 
     // undo / redo
     pub(crate) undo_stack: Vec<history::EditAction>,
@@ -305,6 +308,8 @@ impl OctansApp {
             templates: Vec::new(),
             template_counter: 0,
             loop_count: 3,
+            strat_a: 0,
+            strat_b: 0,
             undo_stack: Vec::new(),
             redo_stack: Vec::new(),
             drag_start: None,
