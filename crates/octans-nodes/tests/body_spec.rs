@@ -185,3 +185,60 @@ fn loop_index_feeds_the_iteration_number() {
         Some(&10.0)
     );
 }
+
+#[test]
+fn branch_switch_routes_whole_subgraphs_by_data() {
+    // Two branches with the same boundary (x → y): ×2+10 (affine) vs x+iterations… keep it
+    // simple: affine vs a plain passthrough-ish (+0) built from data.
+    let pass: BodySpec = serde_json::from_value(serde_json::json!({
+        "nodes": [ { "type": "octans.math.math", "config": { "op": "add" } } ],
+        "edges": [],
+        "inputs":  [ { "name": "x", "node": 0, "port": "a" } ],
+        "outputs": [ { "name": "y", "node": 0, "port": "value" } ],
+    }))
+    .unwrap();
+    let facs = factories();
+    let affine = GroupTemplate::from_spec("affine", affine_spec(), facs.clone()).unwrap();
+    let passthrough = GroupTemplate::from_spec("pass", pass, facs).unwrap();
+
+    let sw = BranchSwitch::builder()
+        .group("affine", &affine)
+        .group("pass", &passthrough)
+        .build();
+    assert_eq!(sw.branch_names(), ["affine", "pass"]);
+
+    let mut reg = Registry::new();
+    register_primitives(&mut reg);
+    let mut g = Graph::new(reg);
+    let x = g.add(FloatValue { value: 5.0 });
+    let sel = g.add(Time); // tick 1, 2, 3… drives the branch choice
+    let to_int = g.add(FloatToInt);
+    let cmp = g.add(Compare {
+        op: "greater".into(),
+        epsilon: 1e-9,
+    });
+    let b2i = g.add(BoolToInt);
+    let thr = g.add(FloatValue { value: 1.5 });
+    let n = g.add(sw);
+    g.connect(x, "value", n, "x").unwrap();
+    // select = (tick > 1.5) as u32 → branch 0 on tick 1, branch 1 after
+    g.connect(sel, "value", cmp, "a").unwrap();
+    g.connect(thr, "value", cmp, "b").unwrap();
+    g.connect(cmp, "value", b2i, "value").unwrap();
+    g.connect(b2i, "value", n, "select").unwrap();
+    let _ = to_int; // (unused helper)
+
+    let mut e = Mira::compile(&g).unwrap();
+    let t1 = e.run_tick(&g);
+    assert_eq!(
+        t1.output(n, "y").unwrap().downcast_ref::<f64>(),
+        Some(&20.0),
+        "tick 1 → branch 0 (affine): 5·2+10"
+    );
+    let t2 = e.run_tick(&g);
+    assert_eq!(
+        t2.output(n, "y").unwrap().downcast_ref::<f64>(),
+        Some(&5.0),
+        "tick 2 → branch 1 (pass): 5+0"
+    );
+}

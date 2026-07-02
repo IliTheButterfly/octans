@@ -217,3 +217,133 @@ impl Node for LoopIndex {
         outputs.set_value("value", inputs.value("i").clone());
     }
 }
+
+/// Builder for a [`BranchSwitch`]; add branches (bodies with one shared boundary signature),
+/// then `build`.
+#[derive(Default)]
+pub struct BranchSwitchBuilder {
+    names: Vec<&'static str>,
+    bodies: Vec<Body>,
+}
+
+impl BranchSwitchBuilder {
+    /// Add a branch that is a single node.
+    pub fn node(mut self, name: &'static str, n: impl Node + 'static) -> Self {
+        self.names.push(name);
+        self.bodies.push(Body::from_node(Box::new(n)));
+        self
+    }
+
+    /// Add a branch that is a whole group/subgraph.
+    pub fn group(mut self, name: &'static str, template: &GroupTemplate) -> Self {
+        self.names.push(name);
+        self.bodies.push(Body::from_group(template));
+        self
+    }
+
+    pub fn build(self) -> BranchSwitch {
+        assert!(
+            !self.bodies.is_empty(),
+            "a BranchSwitch needs at least one branch"
+        );
+        for (i, b) in self.bodies.iter().enumerate().skip(1) {
+            assert!(
+                b.same_signature(&self.bodies[0]),
+                "BranchSwitch branch `{}` has a different boundary signature than `{}`",
+                self.names[i],
+                self.names[0]
+            );
+        }
+        BranchSwitch {
+            names: self.names,
+            branches: self.bodies,
+        }
+    }
+}
+
+/// A **control-flow** switch over whole sub-graphs (LEGO-Mindstorms style): N branches sharing
+/// one boundary signature, and a `select` **data input** choosing which branch runs this tick.
+/// Only the selected branch executes; every branch keeps its own state across ticks.
+///
+/// Contrast with [`Switch`] (route one of N *values*) and
+/// [`Strategy`](crate::Strategy) (interchangeable implementations selected by a *handle*, for
+/// the autotuner). Here selection is part of the dataflow itself.
+pub struct BranchSwitch {
+    names: Vec<&'static str>,
+    branches: Vec<Body>,
+}
+
+impl BranchSwitch {
+    pub fn builder() -> BranchSwitchBuilder {
+        BranchSwitchBuilder::default()
+    }
+
+    /// Branch names, in declaration order (e.g. for a tabbed UI).
+    pub fn branch_names(&self) -> &[&'static str] {
+        &self.names
+    }
+}
+
+impl Node for BranchSwitch {
+    fn node_type(&self) -> &'static str {
+        "octans.core.branch_switch"
+    }
+
+    fn inputs(&self) -> Vec<PortSpec> {
+        let mut ports = vec![PortSpec::with_default(
+            "select",
+            u32::type_spec(),
+            Value::new(0u32),
+        )];
+        ports.extend(
+            self.branches[0]
+                .inputs
+                .iter()
+                .map(|b| PortSpec::new(b.name, b.ty.clone())),
+        );
+        ports
+    }
+
+    fn outputs(&self) -> Vec<PortSpec> {
+        self.branches[0]
+            .outputs
+            .iter()
+            .map(|b| PortSpec::new(b.name, b.ty.clone()))
+            .collect()
+    }
+
+    fn prepare(&self, registry: &Registry) {
+        for b in &self.branches {
+            b.prepare(registry);
+        }
+    }
+
+    /// One state set per branch, so switching never loses a branch's state.
+    fn new_local(&self) -> Box<dyn Any + Send> {
+        Box::new(
+            self.branches
+                .iter()
+                .map(|b| b.new_state())
+                .collect::<Vec<Vec<Box<dyn Any + Send>>>>(),
+        )
+    }
+
+    fn process(&self, ctx: &Context, local: &mut dyn Any, inputs: &Inputs, outputs: &mut Outputs) {
+        let sel = (*inputs.get::<u32>("select") as usize).min(self.branches.len() - 1);
+        let states = local
+            .downcast_mut::<Vec<Vec<Box<dyn Any + Send>>>>()
+            .expect("BranchSwitch local state is per-branch state sets");
+        let body = &self.branches[sel];
+
+        let mut injected: HashMap<(usize, &'static str), Value> = HashMap::new();
+        for b in &body.inputs {
+            injected.insert((b.node, b.port), inputs.value(b.name).clone());
+        }
+        let store = body.run(ctx, &mut states[sel], &injected);
+        for b in &body.outputs {
+            if let Some(v) = store.get(&(b.node, b.port)) {
+                outputs.set_value(b.name, v.clone());
+            }
+        }
+    }
+}
