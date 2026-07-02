@@ -11,6 +11,8 @@ use octans_core::{Graph, NodeId, Shape, TypeSpec, TOMBSTONE_TYPE};
 pub struct PortInfo {
     pub name: String,
     pub ty: String,
+    /// The engine type id (`octans.f64`, …) — drives the typed socket/edge colors.
+    pub ty_id: &'static str,
     pub optional: bool,
 }
 
@@ -66,6 +68,7 @@ impl ViewGraph {
                     .map(|p| PortInfo {
                         name: p.name.to_string(),
                         ty: type_label(&p.ty),
+                        ty_id: p.ty.id,
                         optional: p.optional,
                     })
                     .collect(),
@@ -75,6 +78,7 @@ impl ViewGraph {
                     .map(|p| PortInfo {
                         name: p.name.to_string(),
                         ty: type_label(&p.ty),
+                        ty_id: p.ty.id,
                         optional: p.optional,
                     })
                     .collect(),

@@ -43,6 +43,16 @@ pub fn node_levels(view: &ViewGraph) -> Vec<usize> {
 
 /// Lay nodes out left→right, one column per depth level.
 pub fn layout(view: &ViewGraph) -> Layout {
+    layout_with(view, &std::collections::HashMap::new())
+}
+
+/// Like [`layout`], but nodes listed in `sizes` (keyed by `NodeId.0`) get an explicit box size —
+/// how composite CONTAINERS claim room for the body drawn inside them. Every column advances by
+/// its widest box.
+pub fn layout_with(
+    view: &ViewGraph,
+    sizes: &std::collections::HashMap<usize, (f32, f32)>,
+) -> Layout {
     let n = view.nodes.len();
     let levels = node_levels(view);
     let max_level = levels.iter().copied().max().unwrap_or(0);
@@ -50,12 +60,17 @@ pub fn layout(view: &ViewGraph) -> Layout {
     let mut col_x = 0.0f32;
     for l in 0..=max_level {
         let mut y = 0.0f32;
+        let mut col_w = NODE_W;
         for i in (0..n).filter(|&i| levels[i] == l) {
-            let h = node_height(&view.nodes[i]);
-            rects[i] = Rect::from_min_size(pos2(col_x, y), vec2(NODE_W, h));
+            let (w, h) = match sizes.get(&i) {
+                Some(&(w, h)) => (w.max(NODE_W), h.max(node_height(&view.nodes[i]))),
+                None => (NODE_W, node_height(&view.nodes[i])),
+            };
+            rects[i] = Rect::from_min_size(pos2(col_x, y), vec2(w, h));
             y += h + ROW_GAP;
+            col_w = col_w.max(w);
         }
-        col_x += NODE_W + COL_GAP;
+        col_x += col_w + COL_GAP;
     }
     Layout { rects, levels }
 }

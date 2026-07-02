@@ -198,8 +198,17 @@ impl OctansApp {
         ui.weak(format!("{}×{}", img.w, img.h));
     }
 
-    pub(crate) fn inspector_window(&mut self, ctx: &egui::Context) {
+    /// The Blender-style properties region (right side panel, 🔧 tab): everything about the
+    /// current selection — identity, parameters, sockets, live outputs.
+    pub(crate) fn properties_ui(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) {
+        // A node selected INSIDE a composite container edits the backing template.
+        if self.body_sel.is_some() {
+            self.body_node_properties(ui);
+            return;
+        }
         let Some(sel) = self.selected else {
+            ui.weak("nothing selected");
+            ui.small("click a node on the canvas — its properties appear here");
             return;
         };
         // Read the node's identity/ports/config, then drop the borrow so the window closure can
@@ -210,7 +219,7 @@ impl OctansApp {
                 return;
             };
             (
-                format!("inspector · {} #{}", short(node.node_type()), sel.0),
+                format!("{} #{}", short(node.node_type()), sel.0),
                 node.node_type(),
                 node.to_json(),
                 node.outputs(),
@@ -241,54 +250,31 @@ impl OctansApp {
             self.branch_tab = 0;
         }
 
-        let mut open = true;
         let mut delete = false;
         let mut params_changed = false;
-        egui::Window::new(title)
-            .open(&mut open)
-            .default_width(280.0)
-            .resizable(true)
-            .show(ctx, |ui| {
-                if ui
-                    .button("🗑 delete node")
-                    .on_hover_text("or press Delete")
-                    .clicked()
-                {
-                    delete = true;
-                }
+        let types = self.type_list();
+        egui::ScrollArea::vertical()
+            .auto_shrink([false, false])
+            .show(ui, |ui| {
+                ui.horizontal(|ui| {
+                    ui.heading(&title);
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        if ui
+                            .button("🗑")
+                            .on_hover_text("delete node (or press Delete)")
+                            .clicked()
+                        {
+                            delete = true;
+                        }
+                    });
+                });
                 ui.separator();
 
-                // Composite nodes (map/loop/strategy/branch switch): show their template bodies
-                // as TABS — the Mindstorms-style "see the branches" view, and how you look
-                // inside a group-backed node.
-                if let Some(info) = self.composite_branches.get(&sel.0).cloned() {
-                    let branches = info.branches.clone();
-                    ui.horizontal(|ui| {
-                        ui.strong("branches");
-                        if ui.button("⛶ fullscreen").clicked() {
-                            self.expanded = Some(sel.0);
-                        }
-                    });
-                    ui.horizontal(|ui| {
-                        for (i, name) in branches.iter().enumerate() {
-                            if ui.selectable_label(self.branch_tab == i, name).clicked() {
-                                self.branch_tab = i;
-                            }
-                        }
-                    });
-                    let tab = self.branch_tab.min(branches.len().saturating_sub(1));
-                    if let Some((_, spec)) = self
-                        .templates
-                        .iter()
-                        .find(|(n, _)| *n == branches[tab])
-                        .cloned()
-                    {
-                        self.body_preview(ui, &spec, 120.0);
-                    } else {
-                        ui.weak("(template no longer exists)");
-                    }
-                    ui.separator();
-                }
+                // Composite nodes (map/loop/strategy/branch switch): count, branch list with
+                // add/remove/reorder/swap, fullscreen/collapse. Feedback ends get their
+                // element/initial editors.
+                self.composite_properties_section(ui, sel);
+                self.feedback_properties_section(ui, sel);
 
                 // Parameters (editable config): schema-driven widgets when the node has a
                 // `ParamSchema` (docs as tooltips, sliders for ranged fields), generic JSON
@@ -300,9 +286,18 @@ impl OctansApp {
                         ui.weak("no editable parameters");
                     } else {
                         ui.strong("parameters");
-                        params_changed = match &schema {
-                            Some(s) => crate::params::schema_editor(ui, s, val),
-                            None => crate::params::json_editor(ui, val),
+                        params_changed = match self.property_renderers.node_editor(type_id) {
+                            Some(editor) => editor(ui, val, &types),
+                            None => {
+                                let ctx = crate::params::RenderCtx {
+                                    types: &types,
+                                    renderers: &self.property_renderers,
+                                };
+                                match &schema {
+                                    Some(s) => crate::params::schema_editor(ui, s, val, &ctx),
+                                    None => crate::params::json_editor(ui, val),
+                                }
+                            }
                         };
                     }
                     ui.separator();
@@ -410,27 +405,48 @@ impl OctansApp {
                 self.recompile();
             }
         }
-        // Apply a parameter edit: rebuild the node from the edited config and swap it in (ports
-        // unchanged, so a light recompile preserves view/layout/selection). Consecutive edits to
-        // the same node coalesce into one undo step (a slider drag isn't 60 undos).
+        // Apply a parameter edit: rebuild the node from the edited config and swap it in.
+        // Port-changing edits (arity, element type, LogFmt args) prune edges that no longer fit
+        // — recorded in the undo step — and refresh the view; shape-preserving edits stay a
+        // light recompile. Consecutive edits to the same node coalesce into one undo step (a
+        // slider drag isn't 60 undos).
         if params_changed {
             if let Some((_, val)) = &self.param_edit {
                 let after = val.clone();
                 if let Some(node) = self.node_registry.build(type_id, &after) {
+                    let sig =
+                        |ps: &[octans_core::PortSpec]| -> Vec<(String, octans_core::TypeSpec)> {
+                            ps.iter()
+                                .map(|p| (p.name.to_string(), p.ty.clone()))
+                                .collect()
+                        };
+                    let ports_changed =
+                        sig(&ins) != sig(&node.inputs()) || sig(&outs) != sig(&node.outputs());
+                    self.graph.replace_node(sel, node);
+                    let dropped: Vec<crate::history::EdgeRec> = if ports_changed {
+                        self.graph
+                            .prune_orphan_edges(sel)
+                            .into_iter()
+                            .map(|(f, fp, t, tp)| (f.0, fp, t.0, tp))
+                            .collect()
+                    } else {
+                        Vec::new()
+                    };
                     use crate::history::EditAction;
-                    if let Some(EditAction::ParamEdit { id, after: a, .. }) =
-                        self.undo_stack.last_mut()
-                    {
-                        if *id == sel.0 {
+                    let coalesced = matches!(
+                        self.undo_stack.last(),
+                        Some(EditAction::ParamEdit { id, .. }) if *id == sel.0
+                    );
+                    if coalesced {
+                        if let Some(EditAction::ParamEdit {
+                            after: a,
+                            dropped_edges,
+                            ..
+                        }) = self.undo_stack.last_mut()
+                        {
                             *a = after.clone();
+                            dropped_edges.extend(dropped);
                             self.redo_stack.clear();
-                        } else {
-                            self.push_edit(EditAction::ParamEdit {
-                                id: sel.0,
-                                type_id: type_id.to_string(),
-                                before: cfg.clone(),
-                                after: after.clone(),
-                            });
                         }
                     } else {
                         self.push_edit(EditAction::ParamEdit {
@@ -438,16 +454,16 @@ impl OctansApp {
                             type_id: type_id.to_string(),
                             before: cfg.clone(),
                             after: after.clone(),
+                            dropped_edges: dropped,
                         });
                     }
-                    self.graph.replace_node(sel, node);
+                    if ports_changed {
+                        self.view = crate::model::ViewGraph::from_graph(&self.graph);
+                        self.relayout();
+                    }
                     self.recompile();
                 }
             }
-        }
-        if !open {
-            self.selected = None;
-            self.param_edit = None;
         }
     }
 }

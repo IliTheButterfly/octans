@@ -29,68 +29,21 @@ impl OctansApp {
                 });
                 ui.separator();
 
-                // --- structural: element-typed fan-in/out with chosen arity ---
+                // --- structural: placed plain, configured in the properties panel (Blender:
+                // create first, modify after) ---
                 ui.strong("structural");
                 ui.horizontal(|ui| {
-                    let mut type_ids: Vec<(&'static str, &'static str)> = self
-                        .graph
-                        .registry()
-                        .iter_types()
-                        .map(|d| (d.id, d.name))
-                        .collect();
-                    type_ids.sort_by_key(|(id, _)| *id);
-                    egui::ComboBox::from_id_salt("palette-elem")
-                        .selected_text(
-                            self.palette_elem
-                                .rsplit('.')
-                                .next()
-                                .unwrap_or(&self.palette_elem)
-                                .to_string(),
-                        )
-                        .show_ui(ui, |ui| {
-                            for (id, name) in &type_ids {
-                                if ui
-                                    .selectable_label(self.palette_elem == *id, *name)
-                                    .clicked()
-                                {
-                                    self.palette_elem = (*id).to_string();
-                                }
-                            }
-                        });
-                    ui.label("×");
-                    ui.add(egui::DragValue::new(&mut self.palette_arity).range(1..=16));
-                });
-                ui.horizontal(|ui| {
-                    if ui
-                        .button("➕ gather")
-                        .on_hover_text("N scalars → vector")
-                        .clicked()
-                    {
-                        structural = Some("octans.core.gather");
-                    }
-                    if ui
-                        .button("➕ scatter")
-                        .on_hover_text("vector → N scalars")
-                        .clicked()
-                    {
-                        structural = Some("octans.core.scatter");
-                    }
-                    if ui
-                        .button("➕ switch")
-                        .on_hover_text("route one of N inputs (select: u32)")
-                        .clicked()
-                    {
-                        structural = Some("octans.core.switch");
-                    }
                     if ui
                         .button("➕ feedback")
                         .on_hover_text(
-                            "a z⁻¹ pair: the reader emits what the writer received last tick",
+                            "a z⁻¹ pair: the reader emits what the writer received last tick \
+                             (element type editable in properties)",
                         )
                         .clicked()
                     {
                         structural = Some("feedback");
                     }
+                    ui.weak("gather/scatter/switch are in `core` below — set type & arity in 🔧");
                 });
                 ui.separator();
 

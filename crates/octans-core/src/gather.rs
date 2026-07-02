@@ -44,6 +44,26 @@ impl Node for Gather {
     fn to_json(&self) -> serde_json::Value {
         serde_json::json!({ "elem": self.elem.id, "arity": self.in_names.len() })
     }
+    fn param_schema(&self) -> Option<crate::params::ParamSchema> {
+        Some(crate::params::ParamSchema {
+            fields: vec![
+                crate::params::ParamField {
+                    name: "elem",
+                    doc: "Element type routed through this node.",
+                    kind: crate::params::ParamKind::TypeId,
+                },
+                crate::params::ParamField {
+                    name: "arity",
+                    doc: "How many ports (rebuilding re-wires what still fits).",
+                    kind: crate::params::ParamKind::Int {
+                        min: Some(1.0),
+                        max: Some(64.0),
+                    },
+                },
+            ],
+        })
+    }
+
     fn inputs(&self) -> Vec<PortSpec> {
         self.in_names
             .iter()
@@ -102,6 +122,26 @@ impl Node for Scatter {
     fn to_json(&self) -> serde_json::Value {
         serde_json::json!({ "elem": self.elem.id, "arity": self.out_names.len() })
     }
+    fn param_schema(&self) -> Option<crate::params::ParamSchema> {
+        Some(crate::params::ParamSchema {
+            fields: vec![
+                crate::params::ParamField {
+                    name: "elem",
+                    doc: "Element type routed through this node.",
+                    kind: crate::params::ParamKind::TypeId,
+                },
+                crate::params::ParamField {
+                    name: "arity",
+                    doc: "How many ports (rebuilding re-wires what still fits).",
+                    kind: crate::params::ParamKind::Int {
+                        min: Some(1.0),
+                        max: Some(64.0),
+                    },
+                },
+            ],
+        })
+    }
+
     fn inputs(&self) -> Vec<PortSpec> {
         vec![PortSpec::new(
             "items",

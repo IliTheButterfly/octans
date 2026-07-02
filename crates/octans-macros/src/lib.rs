@@ -367,13 +367,20 @@ pub fn derive_node_params(item: TokenStream) -> TokenStream {
         }
         let doc = docs.join(" ");
 
-        // #[param(min = …, max = …)] bounds and/or #[param(options = "a,b,c")] enum variants.
+        // #[param(min = …, max = …)] bounds, #[param(options = "a,b,c")] enum variants,
+        // #[param(type_id)] registry-type picker, #[param(custom = "id")] custom renderer.
         let mut min: Option<f64> = None;
         let mut max: Option<f64> = None;
         let mut options: Option<Vec<String>> = None;
+        let mut type_id = false;
+        let mut custom: Option<String> = None;
         for attr in &field.attrs {
             if attr.path().is_ident("param") {
                 let res = attr.parse_nested_meta(|meta| {
+                    if meta.path.is_ident("type_id") {
+                        type_id = true;
+                        return Ok(());
+                    }
                     let lit: Lit = meta.value()?.parse()?;
                     if meta.path.is_ident("options") {
                         if let Lit::Str(s) = &lit {
@@ -388,6 +395,13 @@ pub fn derive_node_params(item: TokenStream) -> TokenStream {
                         }
                         return Err(meta.error("`options` expects a comma-separated string"));
                     }
+                    if meta.path.is_ident("custom") {
+                        if let Lit::Str(s) = &lit {
+                            custom = Some(s.value());
+                            return Ok(());
+                        }
+                        return Err(meta.error("`custom` expects a renderer-id string"));
+                    }
                     let num = match &lit {
                         Lit::Int(i) => i.base10_parse::<f64>().ok(),
                         Lit::Float(f) => f.base10_parse::<f64>().ok(),
@@ -399,7 +413,8 @@ pub fn derive_node_params(item: TokenStream) -> TokenStream {
                         max = num;
                     } else {
                         return Err(meta.error(
-                            "expected `min = <number>`, `max = <number>`, or `options = \"a,b\"`",
+                            "expected `min = <number>`, `max = <number>`, `options = \"a,b\"`, \
+                             `type_id`, or `custom = \"renderer.id\"`",
                         ));
                     }
                     Ok(())
@@ -410,12 +425,15 @@ pub fn derive_node_params(item: TokenStream) -> TokenStream {
             }
         }
 
-        let kind = match &options {
-            Some(opts) => {
-                let lits = opts.iter().map(|o| quote! { #o });
-                quote! { ::octans_core::ParamKind::Enum { options: vec![ #( #lits ),* ] } }
-            }
-            None => param_kind_for(&field.ty, min, max),
+        let kind = if let Some(id) = &custom {
+            quote! { ::octans_core::ParamKind::Custom { id: #id } }
+        } else if type_id {
+            quote! { ::octans_core::ParamKind::TypeId }
+        } else if let Some(opts) = &options {
+            let lits = opts.iter().map(|o| quote! { #o });
+            quote! { ::octans_core::ParamKind::Enum { options: vec![ #( #lits ),* ] } }
+        } else {
+            param_kind_for(&field.ty, min, max)
         };
         fields.push(quote! {
             ::octans_core::ParamField { name: #fname, doc: #doc, kind: #kind }
@@ -440,18 +458,32 @@ fn opt_f64(v: Option<f64>) -> proc_macro2::TokenStream {
     }
 }
 
+/// Which numeric family a leaf type name belongs to.
+fn numeric_family(seg: &str) -> Option<&'static str> {
+    match seg {
+        "u8" | "u16" | "u32" | "u64" | "usize" | "i8" | "i16" | "i32" | "i64" | "isize" => {
+            Some("int")
+        }
+        "f32" | "f64" => Some("float"),
+        _ => None,
+    }
+}
+
+fn path_last_ident(ty: &Type) -> Option<String> {
+    match ty {
+        Type::Path(tp) => tp.path.segments.last().map(|s| s.ident.to_string()),
+        _ => None,
+    }
+}
+
 /// Map a field's Rust type to a `ParamKind` (see the derive docs).
 fn param_kind_for(ty: &Type, min: Option<f64>, max: Option<f64>) -> proc_macro2::TokenStream {
     let mn = opt_f64(min);
     let mx = opt_f64(max);
     match ty {
         Type::Path(tp) => {
-            let seg = tp
-                .path
-                .segments
-                .last()
-                .map(|s| s.ident.to_string())
-                .unwrap_or_default();
+            let seg_last = tp.path.segments.last();
+            let seg = seg_last.map(|s| s.ident.to_string()).unwrap_or_default();
             match seg.as_str() {
                 "bool" => quote! { ::octans_core::ParamKind::Bool },
                 "u8" | "u16" | "u32" | "u64" | "usize" | "i8" | "i16" | "i32" | "i64" | "isize" => {
@@ -459,18 +491,50 @@ fn param_kind_for(ty: &Type, min: Option<f64>, max: Option<f64>) -> proc_macro2:
                 }
                 "f32" | "f64" => quote! { ::octans_core::ParamKind::Float { min: #mn, max: #mx } },
                 "String" => quote! { ::octans_core::ParamKind::Text },
+                // Vec<T> → List whose item kind recurses on T (bounds apply to the items).
+                "Vec" => {
+                    let inner = seg_last.and_then(|s| match &s.arguments {
+                        syn::PathArguments::AngleBracketed(a) => {
+                            a.args.iter().find_map(|g| match g {
+                                syn::GenericArgument::Type(t) => Some(t.clone()),
+                                _ => None,
+                            })
+                        }
+                        _ => None,
+                    });
+                    match inner {
+                        Some(t) => {
+                            let item = param_kind_for(&t, min, max);
+                            quote! { ::octans_core::ParamKind::List { item: Box::new(#item) } }
+                        }
+                        None => quote! { ::octans_core::ParamKind::Json },
+                    }
+                }
                 _ => quote! { ::octans_core::ParamKind::Json },
             }
         }
+        // [f64; N] / [u32; N] → fixed-size arrays.
         Type::Array(arr) => {
-            let is_float = matches!(
-                &*arr.elem,
-                Type::Path(p) if p.path.segments.last()
-                    .map(|s| s.ident == "f64" || s.ident == "f32")
-                    .unwrap_or(false)
-            );
-            if is_float {
-                let len = &arr.len;
+            let fam = path_last_ident(&arr.elem).and_then(|s| numeric_family(&s));
+            let len = &arr.len;
+            match fam {
+                Some("float") => quote! { ::octans_core::ParamKind::FloatArray { len: #len } },
+                Some("int") => quote! { ::octans_core::ParamKind::IntArray { len: #len } },
+                _ => quote! { ::octans_core::ParamKind::Json },
+            }
+        }
+        // Homogeneous numeric tuples like (i32, i32, i32) → fixed-size arrays (serde encodes
+        // tuples as JSON arrays).
+        Type::Tuple(tup) => {
+            let fams: Vec<Option<&'static str>> = tup
+                .elems
+                .iter()
+                .map(|t| path_last_ident(t).and_then(|s| numeric_family(&s)))
+                .collect();
+            let len = fams.len();
+            if len > 0 && fams.iter().all(|f| *f == Some("int")) {
+                quote! { ::octans_core::ParamKind::IntArray { len: #len } }
+            } else if len > 0 && fams.iter().all(|f| f.is_some()) {
                 quote! { ::octans_core::ParamKind::FloatArray { len: #len } }
             } else {
                 quote! { ::octans_core::ParamKind::Json }

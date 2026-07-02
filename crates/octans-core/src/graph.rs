@@ -172,6 +172,41 @@ impl Graph {
         self.nodes[id.0] = Box::new(Tombstone);
     }
 
+    /// Drop every edge touching `id` that no longer fits the node — its port vanished or the
+    /// port's type stopped matching the far end (after a port-changing rebuild like an arity or
+    /// element-type edit). Returns the removed edges as `(from, from_port, to, to_port)` so an
+    /// editor can record them for undo.
+    pub fn prune_orphan_edges(&mut self, id: NodeId) -> Vec<(NodeId, String, NodeId, String)> {
+        let mut removed = Vec::new();
+        let nodes = &self.nodes;
+        let port_ok = |e: &Edge| -> bool {
+            let (Some(from), Some(to)) = (nodes.get(e.from_node), nodes.get(e.to_node)) else {
+                return false;
+            };
+            let out_ty = from.outputs().into_iter().find(|p| p.name == e.from_port);
+            let in_ty = to.inputs().into_iter().find(|p| p.name == e.to_port);
+            match (out_ty, in_ty) {
+                (Some(o), Some(i)) => o.ty.compatible_with(&i.ty),
+                _ => false,
+            }
+        };
+        self.edges.retain(|e| {
+            let touches = e.from_node == id.0 || e.to_node == id.0;
+            if touches && !port_ok(e) {
+                removed.push((
+                    NodeId(e.from_node),
+                    e.from_port.to_string(),
+                    NodeId(e.to_node),
+                    e.to_port.to_string(),
+                ));
+                false
+            } else {
+                true
+            }
+        });
+        removed
+    }
+
     /// Remove every edge feeding the input `(to, to_port)`; returns how many were removed. Safe
     /// w.r.t. `NodeId` indices — only edges are dropped, nodes are untouched (unlike node removal,
     /// which would renumber). Used by the editor to disconnect / replace a wire.

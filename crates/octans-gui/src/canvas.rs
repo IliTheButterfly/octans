@@ -30,19 +30,28 @@ fn node_stroke(id: NodeId, last: &Option<TickSnapshot>) -> Stroke {
 
 /// Edge tint by its *source* node's state: a faulted/skipped source produced no data, so the
 /// edge that would carry it is dimmed — making fault/skip cascades visible at a glance.
-fn edge_color(from: NodeId, last: &Option<TickSnapshot>) -> Color32 {
+fn edge_state_color(from: NodeId, last: &Option<TickSnapshot>) -> Option<Color32> {
     if let Some(t) = last {
         if t.faulted.contains(&from) {
-            return Color32::from_rgb(90, 45, 45);
+            return Some(Color32::from_rgb(90, 45, 45));
         }
         if t.skipped.contains(&from) {
-            return Color32::from_gray(70);
+            return Some(Color32::from_gray(70));
         }
     }
-    Color32::from_gray(150)
+    None
 }
 
 impl OctansApp {
+    /// Where a node's pin rows start (containers reserve a tab strip under the title).
+    fn pins_top(&self, id: usize) -> f32 {
+        if self.containers.contains_key(&id) {
+            TITLE_H + crate::containers::TAB_H
+        } else {
+            TITLE_H
+        }
+    }
+
     pub(crate) fn canvas_ui(&mut self, ui: &mut egui::Ui) {
         let (resp, painter) =
             ui.allocate_painter(ui.available_size(), egui::Sense::click_and_drag());
@@ -82,6 +91,9 @@ impl OctansApp {
         if ui.input(|i| i.key_pressed(egui::Key::Escape)) && self.expanded.is_none() {
             if self.add_menu_at.is_some() {
                 self.add_menu_at = None;
+            } else if self.body_sel.is_some() {
+                self.body_sel = None;
+                self.body_param_edit = None;
             } else {
                 self.selected = None;
                 self.sel_set.clear();
@@ -115,14 +127,14 @@ impl OctansApp {
             }
             let r = self.layout.rects[vn.id.0];
             for (j, p) in vn.inputs.iter().enumerate() {
-                let wy = r.top() + TITLE_H + (j as f32 + 0.5) * PIN_ROW;
+                let wy = r.top() + self.pins_top(vn.id.0) + (j as f32 + 0.5) * PIN_ROW;
                 in_pin.insert(
                     (vn.id.0, p.name.clone()),
                     cam.to_screen(pos2(r.left(), wy), origin),
                 );
             }
             for (j, p) in vn.outputs.iter().enumerate() {
-                let wy = r.top() + TITLE_H + (j as f32 + 0.5) * PIN_ROW;
+                let wy = r.top() + self.pins_top(vn.id.0) + (j as f32 + 0.5) * PIN_ROW;
                 out_pin.insert(
                     (vn.id.0, p.name.clone()),
                     cam.to_screen(pos2(r.right(), wy), origin),
@@ -203,7 +215,17 @@ impl OctansApp {
                 let stroke = if on_crit {
                     Stroke::new(3.0, gold)
                 } else {
-                    Stroke::new(1.5, edge_color(e.from, &self.last_tick))
+                    let ty_col = self
+                        .view
+                        .nodes
+                        .get(e.from.0)
+                        .and_then(|n| n.outputs.iter().find(|p| p.name == e.from_port))
+                        .map(|p| value_color(p.ty_id))
+                        .unwrap_or(Color32::from_gray(110));
+                    Stroke::new(
+                        1.5,
+                        edge_state_color(e.from, &self.last_tick).unwrap_or(ty_col),
+                    )
                 };
                 let dx = ((p1.x - p0.x).abs() * 0.5).max(30.0 * zoom);
                 let bez = egui::epaint::CubicBezierShape::from_points_stroke(
@@ -233,6 +255,9 @@ impl OctansApp {
         let title_font = FontId::monospace((12.0 * zoom).max(7.0));
         let mut clicked: Option<NodeId> = None;
         let mut expand: Option<usize> = None;
+        let mut tab_click: Option<(usize, usize)> = None;
+        let mut collapse_click: Option<usize> = None;
+        let mut body_click: Option<(usize, usize, usize)> = None;
         let mut drag: Option<(NodeId, egui::Vec2)> = None;
         let mut drag_started: Option<NodeId> = None;
         let mut drag_stopped: Option<NodeId> = None;
@@ -265,11 +290,13 @@ impl OctansApp {
                 );
             }
 
-            // Blender-style category tint: a thin band under the title strip.
-            let band =
-                egui::Rect::from_min_max(r.min, pos2(r.max.x, (r.min.y + 4.0 * zoom).min(r.max.y)));
+            // Blender-style header: the title strip fills with the category color.
+            let header = egui::Rect::from_min_max(
+                r.min,
+                pos2(r.max.x, (r.min.y + TITLE_H * zoom).min(r.max.y)),
+            );
             let cat = vn.label.split('.').nth(1).unwrap_or("misc");
-            painter.rect_filled(band, CornerRadius::same(4), type_color(cat));
+            painter.rect_filled(header, CornerRadius::same(4), category_color(cat));
 
             let faulted = self
                 .last_tick
@@ -288,10 +315,174 @@ impl OctansApp {
                 Color32::from_gray(235),
             );
 
+            // Composite CONTAINER: tab strip under the title + the branch body drawn inside.
+            if let Some(cd) = self.containers.get(&vn.id.0) {
+                let live = self.live_branch(vn.id.0);
+                let tab_font = FontId::monospace((10.0 * zoom).max(7.0));
+                let tab_h_s = (crate::containers::TAB_H * zoom - 4.0).max(10.0);
+                let mut tx = cam.to_screen(pos2(wr.left() + 6.0, wr.top() + TITLE_H + 2.0), origin);
+                for (i, name) in cd.branches.iter().enumerate() {
+                    let label = if live == Some(i) {
+                        format!("● {name}")
+                    } else {
+                        name.clone()
+                    };
+                    let color = if cd.tab == i {
+                        Color32::from_gray(235)
+                    } else {
+                        Color32::from_gray(140)
+                    };
+                    let galley = painter.layout_no_wrap(label, tab_font.clone(), color);
+                    let trect =
+                        egui::Rect::from_min_size(tx, egui::vec2(galley.size().x + 10.0, tab_h_s));
+                    if cd.tab == i {
+                        painter.rect_filled(trect, CornerRadius::same(3), Color32::from_gray(58));
+                    }
+                    painter.galley(
+                        trect.min + egui::vec2(5.0, (trect.height() - galley.size().y) * 0.5),
+                        galley,
+                        color,
+                    );
+                    let tresp = ui.interact(
+                        trect,
+                        egui::Id::new(("branch-tab", vn.id.0, i)),
+                        egui::Sense::click(),
+                    );
+                    if tresp.clicked() {
+                        tab_click = Some((vn.id.0, i));
+                    }
+                    if live == Some(i) {
+                        tresp.on_hover_text("this branch ran last tick");
+                    }
+                    tx.x = trect.right() + 4.0;
+                }
+                if cd.kind == "loop" {
+                    painter.text(
+                        pos2(tx.x + 4.0, tx.y + tab_h_s * 0.5),
+                        Align2::LEFT_CENTER,
+                        format!("× {}", cd.count),
+                        tab_font.clone(),
+                        Color32::from_gray(170),
+                    );
+                }
+
+                match cd.template.as_ref().and_then(|n| self.body_cache.get(n)) {
+                    Some(bc) => {
+                        let bo = wr.min + cd.body_off;
+                        let s = cd.scale;
+                        let map = |p: egui::Pos2| -> egui::Pos2 {
+                            cam.to_screen(bo + (p - bc.bounds.min) * s, origin)
+                        };
+                        let back = egui::Rect::from_min_max(map(bc.bounds.min), map(bc.bounds.max))
+                            .expand(6.0 * zoom);
+                        painter.rect_filled(back, CornerRadius::same(4), Color32::from_gray(24));
+                        for e in &bc.view.edges {
+                            painter.line_segment(
+                                [
+                                    map(bc.lay.rects[e.from.0].right_center()),
+                                    map(bc.lay.rects[e.to.0].left_center()),
+                                ],
+                                Stroke::new(
+                                    1.0,
+                                    bc.view
+                                        .nodes
+                                        .get(e.from.0)
+                                        .and_then(|n| {
+                                            n.outputs.iter().find(|p| p.name == e.from_port)
+                                        })
+                                        .map(|p| value_color(p.ty_id))
+                                        .unwrap_or(Color32::from_gray(120)),
+                                ),
+                            );
+                        }
+                        let body_font = FontId::monospace((10.0 * s * zoom).max(6.0));
+                        for (i, bn) in bc.view.nodes.iter().enumerate() {
+                            let br = egui::Rect::from_min_max(
+                                map(bc.lay.rects[i].min),
+                                map(bc.lay.rects[i].max),
+                            );
+                            painter.rect_filled(
+                                br,
+                                CornerRadius::same(3),
+                                Color32::from_rgb(50, 56, 68),
+                            );
+                            let bcat = bn.label.split('.').nth(1).unwrap_or("misc");
+                            painter.rect_filled(
+                                egui::Rect::from_min_max(
+                                    br.min,
+                                    pos2(br.max.x, (br.min.y + 3.0 * zoom).min(br.max.y)),
+                                ),
+                                CornerRadius::same(3),
+                                category_color(bcat),
+                            );
+                            let is_body_sel = self.body_sel == Some((vn.id.0, cd.tab, i));
+                            painter.rect_stroke(
+                                br,
+                                CornerRadius::same(3),
+                                if is_body_sel {
+                                    Stroke::new(2.0, Color32::from_rgb(110, 170, 240))
+                                } else {
+                                    Stroke::new(1.0, Color32::from_gray(90))
+                                },
+                                StrokeKind::Inside,
+                            );
+                            painter.text(
+                                br.min + egui::vec2(4.0, 2.0),
+                                Align2::LEFT_TOP,
+                                short(&bn.label),
+                                body_font.clone(),
+                                Color32::from_gray(215),
+                            );
+                            for (j, pp) in bn.inputs.iter().enumerate() {
+                                let py =
+                                    bc.lay.rects[i].top() + TITLE_H + (j as f32 + 0.5) * PIN_ROW;
+                                painter.circle_filled(
+                                    map(pos2(bc.lay.rects[i].left(), py)),
+                                    (2.5 * s * zoom).max(1.5),
+                                    value_color(pp.ty_id),
+                                );
+                            }
+                            for (j, pp) in bn.outputs.iter().enumerate() {
+                                let py =
+                                    bc.lay.rects[i].top() + TITLE_H + (j as f32 + 0.5) * PIN_ROW;
+                                painter.circle_filled(
+                                    map(pos2(bc.lay.rects[i].right(), py)),
+                                    (2.5 * s * zoom).max(1.5),
+                                    value_color(pp.ty_id),
+                                );
+                            }
+                            let bresp = ui.interact(
+                                br,
+                                egui::Id::new(("body-node", vn.id.0, i)),
+                                egui::Sense::click(),
+                            );
+                            if bresp.clicked() {
+                                body_click = Some((vn.id.0, cd.tab, i));
+                            }
+                            if bresp.hovered() {
+                                bresp.on_hover_text(format!(
+                                    "{} — click to edit (edits the template `{}`)",
+                                    bn.label, cd.branches[cd.tab]
+                                ));
+                            }
+                        }
+                    }
+                    None => {
+                        painter.text(
+                            cam.to_screen(bo_missing(wr, cd.body_off), origin),
+                            Align2::LEFT_TOP,
+                            "⚠ template no longer exists",
+                            FontId::monospace((10.0 * zoom).max(7.0)),
+                            Color32::from_rgb(230, 170, 70),
+                        );
+                    }
+                }
+            }
+
             for (j, p) in vn.inputs.iter().enumerate() {
-                let wy = wr.top() + TITLE_H + (j as f32 + 0.5) * PIN_ROW;
+                let wy = wr.top() + self.pins_top(vn.id.0) + (j as f32 + 0.5) * PIN_ROW;
                 let pin = cam.to_screen(pos2(wr.left(), wy), origin);
-                painter.circle_filled(pin, 3.5 * zoom, type_color(&p.ty));
+                painter.circle_filled(pin, 3.5 * zoom, value_color(p.ty_id));
                 // Unconnected sockets show their effective value inline (Blender-style).
                 let wired = self
                     .view
@@ -319,9 +510,9 @@ impl OctansApp {
                 );
             }
             for (j, p) in vn.outputs.iter().enumerate() {
-                let wy = wr.top() + TITLE_H + (j as f32 + 0.5) * PIN_ROW;
+                let wy = wr.top() + self.pins_top(vn.id.0) + (j as f32 + 0.5) * PIN_ROW;
                 let pin = cam.to_screen(pos2(wr.right(), wy), origin);
-                painter.circle_filled(pin, 3.5 * zoom, type_color(&p.ty));
+                painter.circle_filled(pin, 3.5 * zoom, value_color(p.ty_id));
                 painter.text(
                     cam.to_screen(pos2(wr.right() - 10.0, wy), origin),
                     Align2::RIGHT_CENTER,
@@ -381,6 +572,32 @@ impl OctansApp {
                 if bresp.clicked() {
                     expand = Some(vn.id.0);
                 }
+                // ▾/▸ collapse toggle: a container ↔ a plain node.
+                let is_collapsed = self.collapsed.contains(&vn.id.0);
+                let cbtn = egui::Rect::from_center_size(
+                    cam.to_screen(pos2(wr.right() - 26.0, wr.top() + 9.0), origin),
+                    egui::Vec2::splat(14.0 * zoom.max(0.7)),
+                );
+                painter.text(
+                    cbtn.center(),
+                    Align2::CENTER_CENTER,
+                    if is_collapsed { "▸" } else { "▾" },
+                    FontId::proportional((11.0 * zoom).max(8.0)),
+                    Color32::from_gray(200),
+                );
+                let cresp = ui.interact(
+                    cbtn,
+                    egui::Id::new(("collapse", vn.id.0)),
+                    egui::Sense::click(),
+                );
+                if cresp.clicked() {
+                    collapse_click = Some(vn.id.0);
+                }
+                cresp.on_hover_text(if is_collapsed {
+                    "expand into a container"
+                } else {
+                    "collapse to a plain node"
+                });
             }
             if resp.drag_started() {
                 drag_started = Some(vn.id);
@@ -440,10 +657,25 @@ impl OctansApp {
             self.expanded = Some(id);
             self.branch_tab = 0;
         }
+        // Container interactions: branch-tab switch and collapse both change the box size.
+        if let Some((id, i)) = tab_click {
+            self.branch_tab_of.insert(id, i);
+            self.body_sel = None;
+            self.body_param_edit = None;
+            self.relayout();
+        }
+        if let Some(id) = collapse_click {
+            if !self.collapsed.remove(&id) {
+                self.collapsed.insert(id);
+            }
+            self.relayout();
+        }
 
         // Apply selection after the loop. Shift-click toggles membership in the multi-selection
         // (for capture-as-template); a plain click single-selects (inspector) and resets the set.
         if let Some(id) = clicked {
+            self.body_sel = None;
+            self.body_param_edit = None;
             if ui.input(|i| i.modifiers.shift) {
                 if !self.sel_set.remove(&id.0) {
                     self.sel_set.insert(id.0);
@@ -457,6 +689,15 @@ impl OctansApp {
                     Some(id)
                 };
             }
+        }
+        // A click on a node INSIDE a container selects it for template editing (registered after
+        // the parent interact, so it wins).
+        if let Some((cid, tab, idx)) = body_click {
+            self.body_sel = Some((cid, tab, idx));
+            self.body_param_edit = None;
+            self.selected = Some(NodeId(cid));
+            self.sel_set.clear();
+            self.sel_set.insert(cid);
         }
         // Apply a node drag: move it in world space and remember the manual position. The whole
         // drag is recorded as ONE undoable MoveNode (captured at start, pushed at stop).
@@ -572,24 +813,38 @@ impl OctansApp {
                 let search = ui.text_edit_singleline(&mut self.add_menu_filter);
                 search.request_focus();
                 let filter = self.add_menu_filter.to_lowercase();
-                egui::ScrollArea::vertical()
-                    .max_height(300.0)
-                    .show(ui, |ui| {
-                        for (category, classes) in self.catalog.by_category() {
+                if filter.is_empty() {
+                    // Blender-style: one submenu per category.
+                    for (category, classes) in self.catalog.by_category() {
+                        ui.menu_button(category, |ui| {
                             for c in classes {
-                                if !filter.is_empty()
-                                    && !c.display_name.contains(&filter)
-                                    && !c.type_id.contains(&filter)
-                                {
-                                    continue;
-                                }
-                                let label = format!("{category} · {}", c.display_name);
-                                if ui.selectable_label(false, label).clicked() {
+                                if ui.button(&c.display_name).clicked() {
                                     chosen = Some(c.type_id);
+                                    ui.close_menu();
                                 }
                             }
-                        }
-                    });
+                        });
+                    }
+                } else {
+                    // Searching: flat filtered list (Blender's search behaves the same way).
+                    egui::ScrollArea::vertical()
+                        .max_height(300.0)
+                        .show(ui, |ui| {
+                            for (category, classes) in self.catalog.by_category() {
+                                for c in classes {
+                                    if !c.display_name.contains(&filter)
+                                        && !c.type_id.contains(&filter)
+                                    {
+                                        continue;
+                                    }
+                                    let label = format!("{category} · {}", c.display_name);
+                                    if ui.selectable_label(false, label).clicked() {
+                                        chosen = Some(c.type_id);
+                                    }
+                                }
+                            }
+                        });
+                }
             });
         if let Some(type_id) = chosen {
             if let Some(id) = self.add_node_from_catalog(type_id) {
@@ -607,9 +862,46 @@ impl OctansApp {
     }
 }
 
+/// Where the "template missing" note goes inside an otherwise-empty container.
+fn bo_missing(wr: egui::Rect, off: egui::Vec2) -> egui::Pos2 {
+    wr.min + off
+}
+
 /// Last `.`-segment of a node-type id (`octans.std.threshold` → `threshold`).
 fn short(label: &str) -> &str {
     label.rsplit('.').next().unwrap_or(label)
+}
+
+/// Blender-style fixed header colors per node category (the 2nd id segment); hash fallback for
+/// unknown categories.
+pub(crate) fn category_color(cat: &str) -> Color32 {
+    match cat {
+        "std" => Color32::from_rgb(124, 58, 58), // sources & vision (Blender input red)
+        "math" => Color32::from_rgb(54, 84, 124), // converters (blue)
+        "vec" => Color32::from_rgb(96, 72, 134), // vectors (purple)
+        "image" => Color32::from_rgb(134, 90, 48), // textures (orange)
+        "diag" => Color32::from_rgb(104, 104, 44), // observability (olive)
+        "track" => Color32::from_rgb(62, 110, 70), // tracking (green)
+        "core" => Color32::from_rgb(52, 100, 100), // structural (teal)
+        _ => type_color(cat),
+    }
+}
+
+/// Blender-style fixed socket colors per VALUE type; hash fallback for custom types.
+pub(crate) fn value_color(ty_id: &str) -> Color32 {
+    match ty_id {
+        "octans.f64" | "octans.f32" => Color32::from_rgb(161, 161, 161), // float: gray
+        "octans.u8" | "octans.u16" | "octans.u32" | "octans.u64" | "octans.i32" | "octans.i64" => {
+            Color32::from_rgb(89, 179, 105)
+        } // int: green
+        "octans.bool" => Color32::from_rgb(204, 138, 163),               // bool: pink
+        "octans.std.image" => Color32::from_rgb(226, 189, 90),           // image: yellow
+        "octans.track.pt3" => Color32::from_rgb(140, 100, 220),          // 3d point: purple
+        "octans.track.px" => Color32::from_rgb(99, 132, 199),            // 2d pixel: blue
+        "octans.track.proj" => Color32::from_rgb(120, 200, 200),         // projection: cyan
+        "octans.core.loop_index" => Color32::from_rgb(190, 190, 120),
+        _ => type_color(ty_id),
+    }
 }
 
 /// A stable per-type color (Blender-style socket colors): hash the type label into a hue.

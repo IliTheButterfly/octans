@@ -5,6 +5,8 @@
 //! test`/`clippy` compile but never execute — so CI never needs a display.
 
 pub mod canvas;
+pub mod composite_props;
+pub mod containers;
 pub mod history;
 pub mod inspector;
 pub mod layout;
@@ -51,6 +53,13 @@ pub struct CompositeInfo {
     pub kind: String,
     pub branches: Vec<String>,
     pub count: usize,
+}
+
+/// Which tab the right side panel (the Blender-style properties region) shows.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum RightTab {
+    Properties,
+    Profiler,
 }
 
 /// Run-control mode.
@@ -274,6 +283,23 @@ pub struct OctansApp {
     pub(crate) strat_a: usize,
     pub(crate) strat_b: usize,
 
+    /// Author-registered property renderers (Unity-style field drawers + node editors).
+    pub(crate) property_renderers: crate::params::PropertyRenderers,
+    /// Which tab the right side panel shows.
+    pub(crate) right_tab: RightTab,
+    /// Composites drawn collapsed (default is the expanded container box).
+    pub(crate) collapsed: HashSet<usize>,
+    /// Selected branch tab per composite node.
+    pub(crate) branch_tab_of: HashMap<usize, usize>,
+    /// A node selected INSIDE a composite container: (composite id, branch idx, body node idx).
+    pub(crate) body_sel: Option<(usize, usize, usize)>,
+    /// The template-node config being edited (keyed by `body_sel`).
+    pub(crate) body_param_edit: Option<((usize, usize, usize), serde_json::Value)>,
+    /// Laid-out body views per template name (invalidated on any edit).
+    pub(crate) body_cache: HashMap<String, crate::containers::BodyCache>,
+    /// Per-composite container draw info, refreshed by `relayout`.
+    pub(crate) containers: HashMap<usize, crate::containers::ContainerDraw>,
+
     // undo / redo
     pub(crate) undo_stack: Vec<history::EditAction>,
     pub(crate) redo_stack: Vec<history::EditAction>,
@@ -289,6 +315,13 @@ impl OctansApp {
     /// Construct without an eframe context (everything here is plain data) — used by `new` and by
     /// headless tests.
     pub fn from_scene(kind: SceneKind) -> Self {
+        let mut app = Self::from_scene_inner(kind);
+        // Composites claim their container size (demo scenes arrive with boxes visible).
+        app.relayout();
+        app
+    }
+
+    fn from_scene_inner(kind: SceneKind) -> Self {
         let scene = kind.build();
         let view = model::ViewGraph::from_graph(&scene.graph);
         let layout = layout::layout(&view);
@@ -352,10 +385,55 @@ impl OctansApp {
             loop_count: 3,
             strat_a: 0,
             strat_b: 0,
+            property_renderers: crate::params::PropertyRenderers::default(),
+            right_tab: RightTab::Properties,
+            collapsed: HashSet::new(),
+            branch_tab_of: HashMap::new(),
+            body_sel: None,
+            body_param_edit: None,
+            body_cache: HashMap::new(),
+            containers: HashMap::new(),
             undo_stack: Vec::new(),
             redo_stack: Vec::new(),
             drag_start: None,
         }
+    }
+
+    /// `(id, display name)` of every registered engine type, sorted — feeds the type pickers.
+    pub(crate) fn type_list(&self) -> Vec<(String, String)> {
+        let mut v: Vec<(String, String)> = self
+            .graph
+            .registry()
+            .iter_types()
+            .map(|d| (d.id.to_string(), d.name.to_string()))
+            .collect();
+        v.sort();
+        v
+    }
+
+    /// Register a custom **field** renderer (Unity `PropertyDrawer`): fields declared
+    /// `#[param(custom = "id")]` render through it.
+    pub fn register_field_renderer(
+        &mut self,
+        id: impl Into<String>,
+        f: impl Fn(&mut egui::Ui, &mut serde_json::Value, &crate::params::TypeList) -> bool
+            + Send
+            + Sync
+            + 'static,
+    ) {
+        self.property_renderers.register_field(id, f);
+    }
+
+    /// Register a whole-node property editor (Unity `CustomEditor`) keyed by node type id.
+    pub fn register_node_editor(
+        &mut self,
+        type_id: impl Into<String>,
+        f: impl Fn(&mut egui::Ui, &mut serde_json::Value, &crate::params::TypeList) -> bool
+            + Send
+            + Sync
+            + 'static,
+    ) {
+        self.property_renderers.register_node_editor(type_id, f);
     }
 
     /// Save the graph (as a `GraphSpec`) plus manual node positions to `graph_path`. Node types
@@ -384,6 +462,8 @@ impl OctansApp {
             "templates": self.templates,
             "frames": self.group_frames,
             "composites": self.composite_branches,
+            "collapsed": self.collapsed,
+            "branch_tabs": self.branch_tab_of,
         });
         let res = serde_json::to_string_pretty(&doc)
             .map_err(|e| e.to_string())
@@ -484,6 +564,16 @@ impl OctansApp {
                     .and_then(|t| serde_json::from_value(t.clone()).ok())
                     .unwrap_or_default();
                 self.composite_branches = composites;
+                self.collapsed = doc
+                    .get("collapsed")
+                    .and_then(|t| serde_json::from_value(t.clone()).ok())
+                    .unwrap_or_default();
+                self.branch_tab_of = doc
+                    .get("branch_tabs")
+                    .and_then(|t| serde_json::from_value(t.clone()).ok())
+                    .unwrap_or_default();
+                self.body_sel = None;
+                self.body_param_edit = None;
                 // A factory-built Strategy hides its handle; rebuild those through the normal
                 // helper so the Pyxis panel can drive them.
                 let strats: Vec<(usize, CompositeInfo)> = self
@@ -607,7 +697,8 @@ impl OctansApp {
     /// Recompute auto-layout, then apply any manual node positions on top (so dragged nodes stay
     /// put across edits while new/untouched nodes auto-place).
     pub(crate) fn relayout(&mut self) {
-        self.layout = layout::layout(&self.view);
+        let sizes = self.refresh_containers();
+        self.layout = layout::layout_with(&self.view, &sizes);
         for (id, pos) in &self.manual_pos {
             if let Some(r) = self.layout.rects.get_mut(*id) {
                 *r = egui::Rect::from_min_size(*pos, r.size());
@@ -736,6 +827,7 @@ impl OctansApp {
     /// editable even when invalid: on a compile error we drop the engine and surface the message,
     /// rather than refusing the edit. Resets per-tick display state (a new engine has no history).
     pub(crate) fn rebuild_after_edit(&mut self) {
+        self.body_cache.clear();
         self.view = model::ViewGraph::from_graph(&self.graph);
         self.relayout();
         self.recompile();
@@ -758,7 +850,6 @@ impl OctansApp {
         let scene = kind.build();
         self.view = model::ViewGraph::from_graph(&scene.graph);
         self.manual_pos.clear();
-        self.relayout();
         self.graph = scene.graph;
         self.engine = Some(scene.engine);
         self.compile_error = None;
@@ -767,6 +858,8 @@ impl OctansApp {
         self.group_frames = scene.frames;
         self.composite_branches = scene.composites;
         self.template_counter = self.templates.len();
+        self.body_cache.clear();
+        self.relayout();
         self.scene_kind = kind;
         self.run = RunState::Stopped;
         self.accumulator = 0.0;
@@ -783,8 +876,10 @@ impl OctansApp {
         self.undo_stack.clear();
         self.redo_stack.clear();
         self.sel_set.clear();
-        self.group_frames.clear();
-        self.composite_branches.clear();
+        self.body_sel = None;
+        self.body_param_edit = None;
+        self.collapsed.clear();
+        self.branch_tab_of.clear();
     }
 
     /// Fold one tick's results into the panels' state.
@@ -825,20 +920,23 @@ impl OctansApp {
             .default_width(360.0)
             .show(ctx, |ui| {
                 for (k, v) in [
-                    ("click node", "select (inspector: outputs, params, input sockets)"),
+                    ("click node", "select → 🔧 properties panel (params, sockets, live outputs)"),
                     ("shift+click nodes", "multi-select → capture as template (palette)"),
                     ("drag node", "move it (position survives edits)"),
                     ("drag background / scroll", "pan / zoom · F fits the graph"),
                     ("drag output pin → input pin", "connect (type-checked)"),
                     ("right-click input pin", "disconnect"),
-                    ("Shift+A / right-click canvas", "add-node menu at the cursor (searchable)"),
-                    ("⛶ / double-click composite", "fullscreen a loop/switch/map/strategy: tabs per branch (● = ran last tick), ⇩ unfold into canvas"),
-                    ("♻ sync (zones list)", "re-capture a frame's nodes into its template and rebuild every composite using it (not undoable); ➕/➖ adjust membership"),
+                    ("Shift+A / right-click canvas", "add menu: category submenus (Blender-style), type to search"),
+                    ("composite containers", "loops/switches are BOXES: branch tabs on the box (● = ran last tick), body drawn inside; click an inner node to edit its template"),
+                    ("▾ / ▸ on a composite", "collapse to a plain node / expand the container"),
+                    ("⛶ / double-click composite", "fullscreen view: tabs per branch, ⇩ unfold into canvas"),
+                    ("♻ sync (zones list)", "re-capture a frame's nodes into its template and rebuild every composite using it (one undo step); ➕/➖ adjust membership"),
                     ("Esc", "close fullscreen/add menu · clear selection"),
                     ("Delete", "delete the selected node"),
                     ("Ctrl+D", "duplicate the selected node"),
                     ("Ctrl+Z / Ctrl+Shift+Z", "undo / redo"),
-                    ("🎨 palette", "search + add nodes; gather/scatter/switch/feedback with type & arity; templates → group / ∥ map / 🔁 loop / ⚖ strategy / 🔀 branch switch"),
+                    ("🎨 palette", "add nodes plain, configure after in 🔧 (Blender-style); templates → group / ∥ map / 🔁 loop / ⚖ strategy / 🔀 branch switch"),
+                    ("🔧 properties", "EVERYTHING is editable: schema widgets (lists get ➕/✕/↑), loop iterations, branch add/remove/swap, gather/switch type & arity, feedback type + initial, LogFmt fields"),
                     ("group frames", "instantiated templates draw a labeled frame; 'peek inside' previews a template's body"),
                     ("🔀 branch switch", "select a branch-switch node → inspector shows its branches as TABS; the `select` socket picks which runs"),
                     ("➕ feedback", "z⁻¹ pair (dashed purple arc): reader emits last tick's written value; delete either end removes the pair"),
@@ -1004,10 +1102,20 @@ impl eframe::App for OctansApp {
             .resizable(true)
             .default_height(160.0)
             .show(ctx, |ui| self.log_ui(ui));
-        egui::SidePanel::right("profiler")
+        egui::SidePanel::right("properties")
             .resizable(true)
-            .default_width(360.0)
-            .show(ctx, |ui| self.profiler_ui(ui));
+            .default_width(340.0)
+            .show(ctx, |ui| {
+                ui.horizontal(|ui| {
+                    ui.selectable_value(&mut self.right_tab, RightTab::Properties, "🔧 properties");
+                    ui.selectable_value(&mut self.right_tab, RightTab::Profiler, "⏱ profiler");
+                });
+                ui.separator();
+                match self.right_tab {
+                    RightTab::Properties => self.properties_ui(ui, ctx),
+                    RightTab::Profiler => self.profiler_ui(ui),
+                }
+            });
         egui::SidePanel::left("schedule")
             .resizable(true)
             .default_width(240.0)
@@ -1016,7 +1124,6 @@ impl eframe::App for OctansApp {
                 self.schedule_ui(ui);
             });
         egui::CentralPanel::default().show(ctx, |ui| self.canvas_ui(ui));
-        self.inspector_window(ctx);
         self.palette_window(ctx);
         self.viewport_window(ctx);
         self.expanded_window(ctx);

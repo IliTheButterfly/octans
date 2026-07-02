@@ -130,6 +130,30 @@ impl<T: RegisteredType + Debug> Node for Log<T> {
             "elem": T::type_spec().id,
         })
     }
+    fn param_schema(&self) -> Option<octans_core::ParamSchema> {
+        Some(octans_core::ParamSchema {
+            fields: vec![
+                octans_core::ParamField {
+                    name: "level",
+                    doc: "Severity of the emitted diagnostics.",
+                    kind: octans_core::ParamKind::Enum {
+                        options: vec!["error", "warning", "info"],
+                    },
+                },
+                octans_core::ParamField {
+                    name: "source",
+                    doc: "Label the log lines are tagged with.",
+                    kind: octans_core::ParamKind::Text,
+                },
+                octans_core::ParamField {
+                    name: "elem",
+                    doc: "Type of the value port.",
+                    kind: octans_core::ParamKind::TypeId,
+                },
+            ],
+        })
+    }
+
     fn inputs(&self) -> Vec<PortSpec> {
         vec![PortSpec::new("value", T::type_spec())]
     }
@@ -180,6 +204,30 @@ impl<T: RegisteredType + Clone + Debug> Node for Probe<T> {
             "elem": T::type_spec().id,
         })
     }
+    fn param_schema(&self) -> Option<octans_core::ParamSchema> {
+        Some(octans_core::ParamSchema {
+            fields: vec![
+                octans_core::ParamField {
+                    name: "label",
+                    doc: "Label the recorded values are tagged with.",
+                    kind: octans_core::ParamKind::Text,
+                },
+                octans_core::ParamField {
+                    name: "level",
+                    doc: "Severity the tap records at.",
+                    kind: octans_core::ParamKind::Enum {
+                        options: vec!["error", "warning", "info"],
+                    },
+                },
+                octans_core::ParamField {
+                    name: "elem",
+                    doc: "Type passing through the tap.",
+                    kind: octans_core::ParamKind::TypeId,
+                },
+            ],
+        })
+    }
+
     fn inputs(&self) -> Vec<PortSpec> {
         vec![PortSpec::new("in", T::type_spec())]
     }
@@ -299,6 +347,50 @@ impl Node for LogFmt {
                 .collect::<Vec<_>>(),
         })
     }
+    fn param_schema(&self) -> Option<octans_core::ParamSchema> {
+        Some(octans_core::ParamSchema {
+            fields: vec![
+                octans_core::ParamField {
+                    name: "level",
+                    doc: "Severity of the emitted diagnostics.",
+                    kind: octans_core::ParamKind::Enum {
+                        options: vec!["error", "warning", "info"],
+                    },
+                },
+                octans_core::ParamField {
+                    name: "source",
+                    doc: "Label the log lines are tagged with.",
+                    kind: octans_core::ParamKind::Text,
+                },
+                octans_core::ParamField {
+                    name: "template",
+                    doc: "Message template; {{{{name}}}} is filled by the like-named input.",
+                    kind: octans_core::ParamKind::Text,
+                },
+                octans_core::ParamField {
+                    name: "args",
+                    doc: "Typed input ports; each fills its {{name}} placeholder.",
+                    kind: octans_core::ParamKind::List {
+                        item: Box::new(octans_core::ParamKind::Struct {
+                            fields: vec![
+                                octans_core::ParamField {
+                                    name: "name",
+                                    doc: "Port + placeholder name.",
+                                    kind: octans_core::ParamKind::Text,
+                                },
+                                octans_core::ParamField {
+                                    name: "elem",
+                                    doc: "Port type.",
+                                    kind: octans_core::ParamKind::TypeId,
+                                },
+                            ],
+                        }),
+                    },
+                },
+            ],
+        })
+    }
+
     fn inputs(&self) -> Vec<PortSpec> {
         self.args
             .iter()

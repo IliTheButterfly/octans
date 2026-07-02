@@ -142,8 +142,148 @@ impl OctansApp {
         }
     }
 
+    /// Replace (or create) a named template — validated first — recording an undoable
+    /// [`TemplateEdit`](crate::history::EditAction::TemplateEdit), then rebuild every composite
+    /// using it. When `coalesce` is set, a same-name TemplateEdit on top of the undo stack is
+    /// updated in place (property-drag edits aren't 60 undos).
+    pub(crate) fn set_template_undoable(
+        &mut self,
+        name: &str,
+        after: octans_core::BodySpec,
+        coalesce: bool,
+    ) -> bool {
+        if let Err(e) = octans_core::GroupTemplate::from_spec(
+            name,
+            after.clone(),
+            self.node_registry.clone(),
+            self.graph.registry(),
+        ) {
+            self.edit_error = Some(format!("template edit failed: {e:?}"));
+            return false;
+        }
+        let before = self
+            .templates
+            .iter()
+            .find(|(n, _)| n == name)
+            .map(|(_, s)| s.clone());
+        use crate::history::EditAction;
+        let coalesced = coalesce
+            && matches!(
+                self.undo_stack.last(),
+                Some(EditAction::TemplateEdit { name: n, .. }) if n == name
+            );
+        if coalesced {
+            if let Some(EditAction::TemplateEdit { after: a, .. }) = self.undo_stack.last_mut() {
+                *a = Some(after.clone());
+                self.redo_stack.clear();
+            }
+        } else {
+            self.push_edit(EditAction::TemplateEdit {
+                name: name.to_string(),
+                before,
+                after: Some(after.clone()),
+            });
+        }
+        if let Some(slot) = self.templates.iter_mut().find(|(n, _)| n == name) {
+            slot.1 = after;
+        } else {
+            self.templates.push((name.to_string(), after));
+        }
+        self.rebuild_composites_using(name);
+        self.edit_error = None;
+        true
+    }
+
+    /// Properties-panel view for a node selected INSIDE a composite container: edits the backing
+    /// template's node config and rebuilds every composite using the template (undoably).
+    pub(crate) fn body_node_properties(&mut self, ui: &mut eframe::egui::Ui) {
+        let Some((cid, branch, nidx)) = self.body_sel else {
+            return;
+        };
+        let Some(info) = self.composite_branches.get(&cid).cloned() else {
+            self.body_sel = None;
+            return;
+        };
+        let tab = branch.min(info.branches.len().saturating_sub(1));
+        let name = info.branches[tab].clone();
+        let Some(spec) = self
+            .templates
+            .iter()
+            .find(|(n, _)| *n == name)
+            .map(|(_, s)| s.clone())
+        else {
+            self.body_sel = None;
+            return;
+        };
+        let Some(ns) = spec.nodes.get(nidx).cloned() else {
+            self.body_sel = None;
+            return;
+        };
+
+        let comp_label = self
+            .graph
+            .node(NodeId(cid))
+            .map(|n| n.node_type().rsplit('.').next().unwrap_or("?").to_string())
+            .unwrap_or_else(|| "?".into());
+        let node_short = ns.type_id.rsplit('.').next().unwrap_or("?").to_string();
+        ui.horizontal(|ui| {
+            if ui
+                .button("↩")
+                .on_hover_text("back to the composite")
+                .clicked()
+            {
+                self.body_sel = None;
+                self.selected = Some(NodeId(cid));
+            }
+            ui.heading(format!("{comp_label} ▸ {name} ▸ {node_short}"));
+        });
+        ui.small("editing the template — every composite using it rebuilds");
+        ui.separator();
+        if self.body_sel.is_none() {
+            return; // ↩ was clicked this frame
+        }
+
+        // (Re)load the edit buffer when the selection changes.
+        if self.body_param_edit.as_ref().map(|(k, _)| *k) != Some((cid, branch, nidx)) {
+            self.body_param_edit = Some(((cid, branch, nidx), ns.config.clone()));
+        }
+        let schema = self
+            .node_registry
+            .build(&ns.type_id, &ns.config)
+            .and_then(|n| n.param_schema());
+        let types = self.type_list();
+        let mut changed = false;
+        if let Some((_, val)) = self.body_param_edit.as_mut() {
+            let empty = val.is_null() || val.as_object().map(|o| o.is_empty()).unwrap_or(false);
+            if empty {
+                ui.weak("no editable parameters");
+            } else {
+                changed = match self.property_renderers.node_editor(&ns.type_id) {
+                    Some(editor) => editor(ui, val, &types),
+                    None => {
+                        let rctx = crate::params::RenderCtx {
+                            types: &types,
+                            renderers: &self.property_renderers,
+                        };
+                        match &schema {
+                            Some(s) => crate::params::schema_editor(ui, s, val, &rctx),
+                            None => crate::params::json_editor(ui, val),
+                        }
+                    }
+                };
+            }
+        }
+        if changed {
+            if let Some((_, val)) = self.body_param_edit.clone() {
+                let mut new_spec = spec;
+                new_spec.nodes[nidx].config = val;
+                self.set_template_undoable(&name, new_spec, true);
+            }
+        }
+    }
+
     /// Re-capture a zone (frame) into its template and rebuild every composite using it — the
-    /// "♻ sync" that closes the geometry-nodes editing loop. Not yet undoable (noted in help).
+    /// "♻ sync" that closes the geometry-nodes editing loop. Undoable (one TemplateEdit).
     pub fn sync_zone(&mut self, frame_idx: usize) {
         let Some((name, members)) = self.group_frames.get(frame_idx).cloned() else {
             return;
@@ -215,23 +355,8 @@ impl OctansApp {
                 }
             }
         }
-        match octans_core::GroupTemplate::from_spec(
-            &name,
-            spec.clone(),
-            self.node_registry.clone(),
-            self.graph.registry(),
-        ) {
-            Ok(_) => {
-                if let Some(slot) = self.templates.iter_mut().find(|(n, _)| *n == name) {
-                    slot.1 = spec;
-                } else {
-                    self.templates.push((name.clone(), spec));
-                }
-                self.rebuild_composites_using(&name);
-                self.io_status = Some(format!("zone `{name}` synced"));
-                self.edit_error = None;
-            }
-            Err(e) => self.edit_error = Some(format!("zone sync failed: {e:?}")),
+        if self.set_template_undoable(&name, spec, false) {
+            self.io_status = Some(format!("zone `{name}` synced"));
         }
     }
 

@@ -194,8 +194,12 @@ impl OctansApp {
                     })
                     .collect();
                 let members: Vec<usize> = nodes.iter().map(|(i, _, _)| *i).collect();
-                self.group_frames.push((name.clone(), members));
-                self.push_edit(EditAction::AddMany { nodes, edges });
+                self.group_frames.push((name.clone(), members.clone()));
+                self.push_edit(EditAction::AddMany {
+                    nodes,
+                    edges,
+                    frame: Some((name.clone(), members)),
+                });
                 self.rebuild_after_edit();
             }
             Err(e) => self.edit_error = Some(format!("{e:?}")),
@@ -311,31 +315,37 @@ impl OctansApp {
         ta: &str,
         tb: &str,
     ) -> Option<(Box<dyn Node>, octans_core::StrategyHandle)> {
+        self.build_strategy_n(&[ta.to_string(), tb.to_string()])
+    }
+
+    /// Build a Strategy over ANY number of named template variants (>= 1, same signatures).
+    pub(crate) fn build_strategy_n(
+        &self,
+        names: &[String],
+    ) -> Option<(Box<dyn Node>, octans_core::StrategyHandle)> {
         fn leak(s: &str) -> &'static str {
             Box::leak(s.to_string().into_boxed_str())
         }
-        let (na, sa) = self.templates.iter().find(|(n, _)| n == ta)?;
-        let (nb, sb) = self.templates.iter().find(|(n, _)| n == tb)?;
-        let tpl_a = GroupTemplate::from_spec(
-            na,
-            sa.clone(),
-            self.node_registry.clone(),
-            self.graph.registry(),
-        )
-        .ok()?;
-        let tpl_b = GroupTemplate::from_spec(
-            nb,
-            sb.clone(),
-            self.node_registry.clone(),
-            self.graph.registry(),
-        )
-        .ok()?;
-        let (name_a, name_b) = (leak(na), leak(nb));
+        let mut tpls = Vec::new();
+        for name in names {
+            let (n, spec) = self.templates.iter().find(|(t, _)| t == name)?;
+            tpls.push((
+                leak(n),
+                GroupTemplate::from_spec(
+                    n,
+                    spec.clone(),
+                    self.node_registry.clone(),
+                    self.graph.registry(),
+                )
+                .ok()?,
+            ));
+        }
         std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-            let strat = octans_core::Strategy::builder()
-                .group(name_a, &tpl_a)
-                .group(name_b, &tpl_b)
-                .build();
+            let mut builder = octans_core::Strategy::builder();
+            for (name, tpl) in &tpls {
+                builder = builder.group(name, tpl);
+            }
+            let strat = builder.build();
             let handle = strat.handle();
             (Box::new(strat) as Box<dyn Node>, handle)
         }))
@@ -345,33 +355,34 @@ impl OctansApp {
     /// Build a BranchSwitch (Mindstorms-style tabbed switch) whose branches are two named
     /// templates. catch_unwind: the builder asserts matching boundary signatures.
     pub(crate) fn build_branch_switch(&self, ta: &str, tb: &str) -> Option<Box<dyn Node>> {
+        self.build_branch_switch_n(&[ta.to_string(), tb.to_string()])
+    }
+
+    /// Build a BranchSwitch over ANY number of named template branches (>= 1, same signatures).
+    pub(crate) fn build_branch_switch_n(&self, names: &[String]) -> Option<Box<dyn Node>> {
         fn leak(s: &str) -> &'static str {
             Box::leak(s.to_string().into_boxed_str())
         }
-        let (na, sa) = self.templates.iter().find(|(n, _)| n == ta)?;
-        let (nb, sb) = self.templates.iter().find(|(n, _)| n == tb)?;
-        let tpl_a = GroupTemplate::from_spec(
-            na,
-            sa.clone(),
-            self.node_registry.clone(),
-            self.graph.registry(),
-        )
-        .ok()?;
-        let tpl_b = GroupTemplate::from_spec(
-            nb,
-            sb.clone(),
-            self.node_registry.clone(),
-            self.graph.registry(),
-        )
-        .ok()?;
-        let (name_a, name_b) = (leak(na), leak(nb));
+        let mut tpls = Vec::new();
+        for name in names {
+            let (n, spec) = self.templates.iter().find(|(t, _)| t == name)?;
+            tpls.push((
+                leak(n),
+                GroupTemplate::from_spec(
+                    n,
+                    spec.clone(),
+                    self.node_registry.clone(),
+                    self.graph.registry(),
+                )
+                .ok()?,
+            ));
+        }
         std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-            Box::new(
-                octans_core::BranchSwitch::builder()
-                    .group(name_a, &tpl_a)
-                    .group(name_b, &tpl_b)
-                    .build(),
-            ) as Box<dyn Node>
+            let mut builder = octans_core::BranchSwitch::builder();
+            for (name, tpl) in &tpls {
+                builder = builder.group(name, tpl);
+            }
+            Box::new(builder.build()) as Box<dyn Node>
         }))
         .ok()
     }

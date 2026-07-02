@@ -25,6 +25,7 @@ impl OctansApp {
                             .map(|p| PortInfo {
                                 name: p.name.to_string(),
                                 ty: crate::model::type_label(&p.ty),
+                                ty_id: p.ty.id,
                                 optional: p.optional,
                             })
                             .collect(),
@@ -33,6 +34,7 @@ impl OctansApp {
                             .map(|p| PortInfo {
                                 name: p.name.to_string(),
                                 ty: crate::model::type_label(&p.ty),
+                                ty_id: p.ty.id,
                                 optional: p.optional,
                             })
                             .collect(),

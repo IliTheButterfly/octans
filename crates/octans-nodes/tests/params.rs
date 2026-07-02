@@ -33,10 +33,15 @@ fn derived_schema_reflects_fields_docs_and_ranges() {
     let mp = MovingPoint::node_params();
     assert_eq!(mp.fields[0].kind, ParamKind::FloatArray { len: 3 });
 
-    // Unrecognized types fall back to the JSON editor.
+    // Vec of numeric tuples → an add/remove list of fixed int arrays.
     let cam = SyntheticCamera::node_params();
     assert_eq!(cam.fields[2].name, "blobs");
-    assert_eq!(cam.fields[2].kind, ParamKind::Json);
+    assert_eq!(
+        cam.fields[2].kind,
+        ParamKind::List {
+            item: Box::new(ParamKind::IntArray { len: 3 })
+        }
+    );
 }
 
 #[test]

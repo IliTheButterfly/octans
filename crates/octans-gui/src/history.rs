@@ -50,6 +50,8 @@ pub enum EditAction {
         type_id: String,
         before: Value,
         after: Value,
+        /// Edges pruned because the rebuilt node's ports changed (restored on undo).
+        dropped_edges: Vec<EdgeRec>,
     },
     /// A node dragged to a new position (`before: None` = it was auto-laid).
     MoveNode {
@@ -62,6 +64,8 @@ pub enum EditAction {
     AddMany {
         nodes: Vec<(usize, String, Value)>,
         edges: Vec<EdgeRec>,
+        /// The visible group frame created with the instantiation (if any).
+        frame: Option<(String, Vec<usize>)>,
     },
     /// An unconnected input port's per-instance value changed ("typed into the socket").
     /// `None` = no per-instance value (falls back to the port-spec default). Coalesces like
@@ -79,6 +83,31 @@ pub enum EditAction {
         elem: String,
         initial: Value,
         added: bool,
+    },
+    /// A placed composite's editor parameters changed (loop count, branch list). The node is
+    /// rebuilt from `after`/`before` on redo/undo; pruned edges are restored on undo.
+    CompositeEdit {
+        id: usize,
+        before: crate::CompositeInfo,
+        after: crate::CompositeInfo,
+        dropped_edges: Vec<EdgeRec>,
+    },
+    /// A feedback pair's element type / initial value changed (rebuilt in its slots).
+    FeedbackEdit {
+        reader: usize,
+        writer: usize,
+        elem_before: String,
+        elem_after: String,
+        initial_before: Value,
+        initial_after: Value,
+        dropped_edges: Vec<EdgeRec>,
+    },
+    /// A template's body changed (a node inside a composite container was edited, or a zone was
+    /// ♻ synced). `before: None` = the template didn't exist yet.
+    TemplateEdit {
+        name: String,
+        before: Option<octans_core::BodySpec>,
+        after: Option<octans_core::BodySpec>,
     },
     /// A Map/Loop/Strategy placed over named template(s). Redo rebuilds it from the templates'
     /// BodySpecs (kept in the app's template list), so the closure-carrying node is reproducible.
@@ -199,10 +228,19 @@ impl OctansApp {
                 type_id,
                 before,
                 after,
+                dropped_edges,
             } => {
                 let cfg = if forward { after } else { before };
                 if let Some(node) = self.node_registry.build(type_id, cfg) {
                     self.graph.replace_node(NodeId(*id), node);
+                    if forward {
+                        // Re-prune deterministically (the same edges fall off).
+                        let _ = self.graph.prune_orphan_edges(NodeId(*id));
+                    } else {
+                        for (f, fp, t, tp) in dropped_edges {
+                            let _ = self.graph.connect(NodeId(*f), fp, NodeId(*t), tp);
+                        }
+                    }
                 }
             }
             EditAction::MoveNode { id, before, after } => {
@@ -228,8 +266,17 @@ impl OctansApp {
                 let json = if forward { after } else { before };
                 self.set_socket_from_json(NodeId(*node), port, json.as_ref());
             }
-            EditAction::AddMany { nodes, edges } => {
+            EditAction::AddMany {
+                nodes,
+                edges,
+                frame,
+            } => {
                 if forward {
+                    if let Some(f) = frame {
+                        if !self.group_frames.contains(f) {
+                            self.group_frames.push(f.clone());
+                        }
+                    }
                     for (id, type_id, config) in nodes {
                         if let Some(node) = self.rebuild_node(type_id, config) {
                             self.graph.replace_node(NodeId(*id), node);
@@ -242,6 +289,9 @@ impl OctansApp {
                     for (id, _, _) in nodes {
                         self.graph.remove_node(NodeId(*id));
                         self.manual_pos.remove(id);
+                    }
+                    if let Some(f) = frame {
+                        self.group_frames.retain(|g| g != f);
                     }
                 }
             }
@@ -268,6 +318,62 @@ impl OctansApp {
                 } else {
                     self.graph.remove_feedback(NodeId(*reader));
                 }
+            }
+            EditAction::CompositeEdit {
+                id,
+                before,
+                after,
+                dropped_edges,
+            } => {
+                let info = if forward { after } else { before };
+                let _ = self.rebuild_composite_node(*id, &info.clone());
+                if !forward {
+                    for (f, fp, t, tp) in dropped_edges {
+                        let _ = self.graph.connect(NodeId(*f), fp, NodeId(*t), tp);
+                    }
+                }
+            }
+            EditAction::FeedbackEdit {
+                reader,
+                writer,
+                elem_before,
+                elem_after,
+                initial_before,
+                initial_after,
+                dropped_edges,
+            } => {
+                let (elem, initial_json) = if forward {
+                    (elem_after, initial_after)
+                } else {
+                    (elem_before, initial_before)
+                };
+                let init = (!initial_json.is_null()).then_some(initial_json.clone());
+                if let Some((elem_static, val)) = self.feedback_value(elem, init.as_ref()) {
+                    let _ = self.swap_feedback(NodeId(*reader), NodeId(*writer), elem_static, val);
+                    if !forward {
+                        for (f, fp, t, tp) in dropped_edges {
+                            let _ = self.graph.connect(NodeId(*f), fp, NodeId(*t), tp);
+                        }
+                    }
+                }
+            }
+            EditAction::TemplateEdit {
+                name,
+                before,
+                after,
+            } => {
+                let spec = if forward { after } else { before };
+                match spec {
+                    Some(sp) => {
+                        if let Some(slot) = self.templates.iter_mut().find(|(n, _)| n == name) {
+                            slot.1 = sp.clone();
+                        } else {
+                            self.templates.push((name.clone(), sp.clone()));
+                        }
+                    }
+                    None => self.templates.retain(|(n, _)| n != name),
+                }
+                self.rebuild_composites_using(&name.clone());
             }
             EditAction::AddComposite {
                 id,
@@ -496,6 +602,7 @@ mod tests {
             type_id: "octans.std.synthetic_camera".into(),
             before: before.clone(),
             after,
+            dropped_edges: Vec::new(),
         });
 
         assert_eq!(app.graph.node(cam).unwrap().to_json()["w"], 128);
