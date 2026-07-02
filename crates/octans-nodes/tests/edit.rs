@@ -173,3 +173,77 @@ fn socket_values_feed_unconnected_inputs_and_round_trip() {
         .unwrap();
     assert_eq!(count2, 1);
 }
+
+#[test]
+fn first_class_feedback_counts_and_round_trips() {
+    // reader → +1 → writer: the classic z⁻¹ counter. reader emits last tick's value.
+    let mut reg = Registry::new();
+    register_primitives(&mut reg);
+    let mut g = Graph::new(reg);
+    let (reader, writer) = g.add_feedback(TypeSpec::scalar("octans.f64"), Value::new(0.0f64));
+    let inc = g.add(Math { op: "add".into() });
+    let one = g.add(FloatValue { value: 1.0 });
+    g.connect(reader, "value", inc, "a").unwrap();
+    g.connect(one, "value", inc, "b").unwrap();
+    g.connect(inc, "value", writer, "value").unwrap();
+
+    let mut e = Mira::compile(&g).unwrap();
+    let mut seen = Vec::new();
+    for _ in 0..3 {
+        let t = e.run_tick(&g);
+        seen.push(
+            *t.output(reader, "value")
+                .unwrap()
+                .downcast_ref::<f64>()
+                .unwrap(),
+        );
+    }
+    assert_eq!(
+        seen,
+        [0.0, 1.0, 2.0],
+        "reader lags one tick behind the writer"
+    );
+    assert_eq!(g.feedbacks().count(), 1);
+    assert_eq!(g.feedback_of(writer), Some((reader, writer)));
+
+    // Round-trip: the pair serializes (initial via the f64 serializer) and rebuilds live.
+    let spec = g.to_spec();
+    assert_eq!(spec.portals.len(), 1);
+    let json = serde_json::to_string(&spec).unwrap();
+    let spec2: GraphSpec = serde_json::from_str(&json).unwrap();
+    let mut factories = NodeRegistry::new();
+    register_std_factories(&mut factories);
+    let mut reg2 = Registry::new();
+    register_primitives(&mut reg2);
+    let g2 = spec2.build(reg2, &factories).expect("rebuilds");
+    assert_eq!(
+        g2.feedbacks().count(),
+        1,
+        "feedback re-registered (re-saveable)"
+    );
+    let mut e2 = Mira::compile(&g2).unwrap();
+    let mut seen2 = Vec::new();
+    for _ in 0..3 {
+        let t = e2.run_tick(&g2);
+        seen2.push(
+            *t.output(reader, "value")
+                .unwrap()
+                .downcast_ref::<f64>()
+                .unwrap(),
+        );
+    }
+    assert_eq!(seen2, [0.0, 1.0, 2.0]);
+
+    // remove_feedback tombstones both ends and drops the record.
+    let mut g3 = g;
+    assert_eq!(g3.remove_feedback(reader), Some((reader, writer)));
+    assert_eq!(g3.feedbacks().count(), 0);
+    assert_eq!(
+        g3.node(reader).unwrap().node_type(),
+        octans_core::TOMBSTONE_TYPE
+    );
+    assert_eq!(
+        g3.node(writer).unwrap().node_type(),
+        octans_core::TOMBSTONE_TYPE
+    );
+}

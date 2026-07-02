@@ -80,6 +80,18 @@ pub struct Graph {
     /// Per-instance values for unconnected input ports, keyed by `(node, port)`. Read each tick
     /// (before the port-spec default), so editing one is a live tweak — no recompile.
     pub(crate) input_defaults: std::collections::HashMap<(usize, &'static str), Value>,
+    /// First-class feedback pairs created via [`add_feedback`](Graph::add_feedback) — the
+    /// editor-facing, serializable form of portals.
+    pub(crate) feedback_recs: Vec<FeedbackRec>,
+}
+
+/// Bookkeeping for one editor-created feedback pair (reader + writer around one portal).
+pub(crate) struct FeedbackRec {
+    pub reader: usize,
+    pub writer: usize,
+    pub ty: TypeSpec,
+    pub initial: Value,
+    pub portal: Portal,
 }
 
 impl Graph {
@@ -90,6 +102,7 @@ impl Graph {
             edges: Vec::new(),
             portals: Vec::new(),
             input_defaults: std::collections::HashMap::new(),
+            feedback_recs: Vec::new(),
         }
     }
 
@@ -167,6 +180,77 @@ impl Graph {
         self.edges
             .retain(|e| !(e.to_node == to.0 && e.to_port == to_port));
         before - self.edges.len()
+    }
+
+    /// Create a first-class **feedback pair** (z⁻¹): a reader node (source, port `value`) that
+    /// emits last tick's value, and a writer node (sink, port `value`) that captures this tick's.
+    /// Unlike raw portals, these pairs are recorded — introspectable ([`feedbacks`](Graph::feedbacks))
+    /// and serialized through `GraphSpec` (when the element type has registered serde).
+    pub fn add_feedback(&mut self, elem: TypeSpec, initial: Value) -> (NodeId, NodeId) {
+        let portal = self.add_portal(elem.clone(), initial.clone());
+        let reader = self.add(portal.reader("value"));
+        let writer = self.add(portal.writer("value"));
+        self.feedback_recs.push(FeedbackRec {
+            reader: reader.0,
+            writer: writer.0,
+            ty: elem,
+            initial,
+            portal,
+        });
+        (reader, writer)
+    }
+
+    /// Rebuild a feedback pair **into existing (tombstoned) slots** — the editor's redo path.
+    pub fn restore_feedback(
+        &mut self,
+        reader: NodeId,
+        writer: NodeId,
+        elem: TypeSpec,
+        initial: Value,
+    ) {
+        if reader.0 >= self.nodes.len() || writer.0 >= self.nodes.len() {
+            return;
+        }
+        let portal = Portal::new(elem.clone(), initial.clone());
+        self.portals.push(portal.clone());
+        self.replace_node(reader, Box::new(portal.reader("value")));
+        self.replace_node(writer, Box::new(portal.writer("value")));
+        self.feedback_recs.push(FeedbackRec {
+            reader: reader.0,
+            writer: writer.0,
+            ty: elem,
+            initial,
+            portal,
+        });
+    }
+
+    /// Remove the feedback pair containing `node` (either end): tombstones both nodes, drops the
+    /// pair's record and its portal. Returns the removed `(reader, writer)`, if any.
+    pub fn remove_feedback(&mut self, node: NodeId) -> Option<(NodeId, NodeId)> {
+        let idx = self
+            .feedback_recs
+            .iter()
+            .position(|r| r.reader == node.0 || r.writer == node.0)?;
+        let rec = self.feedback_recs.remove(idx);
+        self.portals.retain(|p| !p.same_slots(&rec.portal));
+        self.remove_node(NodeId(rec.reader));
+        self.remove_node(NodeId(rec.writer));
+        Some((NodeId(rec.reader), NodeId(rec.writer)))
+    }
+
+    /// The feedback pair containing `node` (either end), if any.
+    pub fn feedback_of(&self, node: NodeId) -> Option<(NodeId, NodeId)> {
+        self.feedback_recs
+            .iter()
+            .find(|r| r.reader == node.0 || r.writer == node.0)
+            .map(|r| (NodeId(r.reader), NodeId(r.writer)))
+    }
+
+    /// Iterate every first-class feedback pair as `(reader, writer, element type)`.
+    pub fn feedbacks(&self) -> impl Iterator<Item = (NodeId, NodeId, &TypeSpec)> + '_ {
+        self.feedback_recs
+            .iter()
+            .map(|r| (NodeId(r.reader), NodeId(r.writer), &r.ty))
     }
 
     /// Set a per-instance value for an (unconnected) input port — the editor's "type into the

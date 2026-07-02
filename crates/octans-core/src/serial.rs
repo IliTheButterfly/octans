@@ -39,6 +39,16 @@ pub struct DefaultSpec {
     pub value: serde_json::Value,
 }
 
+/// A first-class feedback pair (z⁻¹): reader/writer node slots, the element type, and the
+/// initial value (serialized via the type's registered `Serializer`).
+#[derive(Serialize, Deserialize, Clone, Debug)]
+pub struct PortalSpec {
+    pub reader: usize,
+    pub writer: usize,
+    pub elem: String,
+    pub initial: serde_json::Value,
+}
+
 /// The serializable form of a graph.
 #[derive(Serialize, Deserialize, Clone, Debug, Default)]
 pub struct GraphSpec {
@@ -46,6 +56,8 @@ pub struct GraphSpec {
     pub edges: Vec<EdgeSpec>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub defaults: Vec<DefaultSpec>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub portals: Vec<PortalSpec>,
 }
 
 /// One boundary port of a [`BodySpec`]: the group port `name` splices to `(node, port)` inside.
@@ -155,10 +167,26 @@ impl Graph {
             })
             .collect();
         defaults.sort_by(|a, b| (a.node, &a.port).cmp(&(b.node, &b.port)));
+        // First-class feedback pairs (skipped when the element type has no serializer — those
+        // fail the eventual load with a precise UnknownNodeType on the portal node).
+        let portals: Vec<PortalSpec> = self
+            .feedback_recs
+            .iter()
+            .filter_map(|r| {
+                let initial = self.registry.serializer(r.ty.id)?(&r.initial)?;
+                Some(PortalSpec {
+                    reader: r.reader,
+                    writer: r.writer,
+                    elem: r.ty.id.to_string(),
+                    initial,
+                })
+            })
+            .collect();
         GraphSpec {
             nodes,
             edges,
             defaults,
+            portals,
         }
     }
 }
@@ -168,11 +196,53 @@ impl GraphSpec {
     /// (which re-runs connect-time type checking against `registry`).
     pub fn build(&self, registry: Registry, factories: &NodeRegistry) -> Result<Graph, BuildError> {
         let mut g = Graph::new(registry);
-        for ns in &self.nodes {
+        // Reconstruct feedback portals first: their reader/writer node slots bypass the
+        // factories (a portal pair shares a runtime handle no factory can produce).
+        let mut roles: HashMap<usize, (usize, bool)> = HashMap::new();
+        let mut rebuilt: Vec<(
+            crate::portal::Portal,
+            crate::value::TypeSpec,
+            crate::value::Value,
+        )> = Vec::new();
+        for (k, ps) in self.portals.iter().enumerate() {
+            let elem: &'static str = Box::leak(ps.elem.clone().into_boxed_str());
+            let ty = crate::value::TypeSpec::scalar(elem);
+            let initial = g
+                .registry()
+                .deserializer(elem)
+                .and_then(|de| de(&ps.initial))
+                .ok_or_else(|| BuildError::UnknownNodeType(format!("portal<{}>", ps.elem)))?;
+            let portal = crate::portal::Portal::new(ty.clone(), initial.clone());
+            roles.insert(ps.reader, (k, true));
+            roles.insert(ps.writer, (k, false));
+            rebuilt.push((portal, ty, initial));
+        }
+        for (idx, ns) in self.nodes.iter().enumerate() {
+            if let Some(&(k, is_reader)) = roles.get(&idx) {
+                let portal = &rebuilt[k].0;
+                if is_reader {
+                    g.add_boxed(Box::new(portal.reader("value")));
+                } else {
+                    g.add_boxed(Box::new(portal.writer("value")));
+                }
+                continue;
+            }
             let node = factories
                 .build(&ns.type_id, &ns.config)
                 .ok_or_else(|| BuildError::UnknownNodeType(ns.type_id.clone()))?;
             g.add_boxed(node);
+        }
+        // Register the rebuilt portals as first-class feedback (re-saveable) and as live portals.
+        for (k, ps) in self.portals.iter().enumerate() {
+            let (portal, ty, initial) = &rebuilt[k];
+            g.portals.push(portal.clone());
+            g.feedback_recs.push(crate::graph::FeedbackRec {
+                reader: ps.reader,
+                writer: ps.writer,
+                ty: ty.clone(),
+                initial: initial.clone(),
+                portal: portal.clone(),
+            });
         }
         for es in &self.edges {
             g.connect(

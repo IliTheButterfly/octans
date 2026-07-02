@@ -56,6 +56,11 @@ impl Portal {
         }
     }
 
+    /// Whether two handles refer to the same feedback slot (identity, not value equality).
+    pub(crate) fn same_slots(&self, other: &Portal) -> bool {
+        Arc::ptr_eq(&self.slots, &other.slots)
+    }
+
     /// Promote this tick's write to be next tick's read. Called by the interpreter at the tick
     /// boundary.
     pub(crate) fn swap(&self) {
