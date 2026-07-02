@@ -95,22 +95,37 @@ and Windows.
 
 ## Status
 
-**Built & tested:** open type registry · `#[node]` authoring · connect-time type checking ·
-`Mira` interpreter · level-parallel scheduler · `Map` (data-parallel fan-out, zip K×M) · groups
-(flatten) · `Gather`/`Scatter` · portals · per-instance local + shared context state ·
-always-on profiler · `Strategy` variant groups · autotuner (benchmark + verify + select) ·
+**Engine (built & tested):** open type registry · `#[node]` authoring (+ `Option<T>` missing-data
+returns, `#[param]` defaults) · `#[derive(NodeParams)]` property schemas (docs → tooltips, ranges →
+sliders, enum dropdowns) · connect-time type checking · `Mira` interpreter · level-parallel
+scheduler · `Map` (data-parallel fan-out) · groups (flatten) — **as closures or as data**
+(`BodySpec` + `GroupTemplate::from_spec`) · `Loop` (bounded iteration / repeat zones) · `Switch` ·
+`Gather`/`Scatter` (incl. runtime-typed `new_dyn`) · portals (z⁻¹ feedback) · per-instance local +
+shared context state · fault isolation (a panicking node never kills a tick) · missing-data skips ·
+compile-time validation · always-on profiler · `Strategy` variant groups · **Pyxis** autotuner
+(benchmark + differential-verify + select) · diagnostics (`Log`/`LogFmt`/`Probe`) · record/replay
+(`Recorder`/`Replayer`, JSON-Lines, multi-type) · IR serialization (`GraphSpec`) · codegen v1 ·
 N-view DLT triangulation.
 
-**Not yet:** a node editor (GUI), a GPU (wgpu) backend, IR serialization / codegen, and the
-`switch`/`loop` base components.
+**Node library:** Blender-style `Math` (36 ops), boolean logic, compare, value/time/noise sources,
+clamp/map-range/mix, conversions, vector math (Pt3) + combine/separate XYZ, compositor image ops
+(invert, brightness/contrast, gamma, box blur, mix, image math), image detection (threshold, blob
+count, centroid), tracking (camera sim, triangulate), file I/O, diagnostics.
+
+**Editor (`cargo run -p octans-gui`, egui/CPU):** live canvas (pan/zoom, typed-color pins, bezier
+wires) · play/step/stop · profiler, parallel-schedule + critical-path, log, fault/skip
+visualization · image/value inspector with sparklines · schema-driven property panels · palette
+with search + element-type/arity pickers · add/wire/move/delete/duplicate · undo/redo · save/load
+(GraphSpec + layout + templates) · **structural editing**: shift-select → capture as template →
+instantiate as group, `Map`, `Loop`, or a two-variant `Strategy` — then tune it with Pyxis, live.
 
 ## Roadmap
 
-- IR serialization (persist graphs) and codegen (the Vega/Canopus release path)
-- `switch` (data routing) and `loop` (bounded iteration) base components
-- A headless graph visualizer, then the egui node editor
 - GPU (wgpu) backend → CPU-vs-GPU become autotuned `Strategy` variants
-- The full multi-camera tracking pipeline, wired end-to-end
+- Optimized codegen (Canopus: inline node bodies) and a JIT tier (Vega)
+- Portal serialization; state-preserving recompile for live edits
+- 3D tracker viewport; per-instance port-default editing
+- Real camera input nodes → the tracker on live hardware
 
 ## License
 
