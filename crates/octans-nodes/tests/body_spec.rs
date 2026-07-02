@@ -112,3 +112,76 @@ fn body_spec_serializes() {
     assert_eq!(back.nodes.len(), 4);
     assert_eq!(back.inputs[0].name, "x");
 }
+
+/// Two loop-through values, paired by sorted name: (a,b) → (a+b, a) — Fibonacci stepping.
+/// (Boundary "a"↔"s", "b"↔"t" after sorting each side.)
+fn fib_spec() -> BodySpec {
+    serde_json::from_value(serde_json::json!({
+        "nodes": [
+            { "type": "octans.math.math", "config": { "op": "add" } }, // passA (b defaults 0)
+            { "type": "octans.math.math", "config": { "op": "add" } }, // passB
+            { "type": "octans.math.math", "config": { "op": "add" } }, // sum = a + b
+        ],
+        "edges": [
+            { "from": 0, "from_port": "value", "to": 2, "to_port": "a" },
+            { "from": 1, "from_port": "value", "to": 2, "to_port": "b" },
+        ],
+        "inputs":  [ { "name": "a", "node": 0, "port": "a" },
+                     { "name": "b", "node": 1, "port": "a" } ],
+        "outputs": [ { "name": "s", "node": 2, "port": "value" },
+                     { "name": "t", "node": 0, "port": "value" } ],
+    }))
+    .unwrap()
+}
+
+#[test]
+fn multi_value_loop_threads_all_pairs() {
+    let tpl = GroupTemplate::from_spec("fib", fib_spec(), factories()).unwrap();
+    let mut reg = Registry::new();
+    register_primitives(&mut reg);
+    let mut g = Graph::new(reg);
+    let (one_a, one_b) = (
+        g.add(FloatValue { value: 1.0 }),
+        g.add(FloatValue { value: 1.0 }),
+    );
+    let lp = g.add(Loop::group(3, &tpl));
+    g.connect(one_a, "value", lp, "a").unwrap();
+    g.connect(one_b, "value", lp, "b").unwrap();
+
+    let mut e = Mira::compile(&g).unwrap();
+    let t = e.run_tick(&g);
+    // (1,1) → (2,1) → (3,2) → (5,3)
+    assert_eq!(t.output(lp, "s").unwrap().downcast_ref::<f64>(), Some(&5.0));
+    assert_eq!(t.output(lp, "t").unwrap().downcast_ref::<f64>(), Some(&3.0));
+}
+
+#[test]
+fn loop_index_feeds_the_iteration_number() {
+    // acc' = acc + iteration; 5 iterations from 0 → 0+1+2+3+4 = 10.
+    let spec: BodySpec = serde_json::from_value(serde_json::json!({
+        "nodes": [
+            { "type": "octans.core.loop_index" },
+            { "type": "octans.math.math", "config": { "op": "add" } },
+        ],
+        "edges": [
+            { "from": 0, "from_port": "value", "to": 1, "to_port": "b" },
+        ],
+        "inputs":  [ { "name": "acc", "node": 1, "port": "a" } ],
+        "outputs": [ { "name": "acc_out", "node": 1, "port": "value" } ],
+    }))
+    .unwrap();
+    let tpl = GroupTemplate::from_spec("acc", spec, factories()).unwrap();
+    let mut reg = Registry::new();
+    register_primitives(&mut reg);
+    let mut g = Graph::new(reg);
+    let zero = g.add(FloatValue { value: 0.0 });
+    let lp = g.add(Loop::group(5, &tpl));
+    g.connect(zero, "value", lp, "acc").unwrap();
+
+    let mut e = Mira::compile(&g).unwrap();
+    let t = e.run_tick(&g);
+    assert_eq!(
+        t.output(lp, "acc_out").unwrap().downcast_ref::<f64>(),
+        Some(&10.0)
+    );
+}

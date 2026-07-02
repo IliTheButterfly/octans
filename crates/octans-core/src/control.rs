@@ -72,12 +72,18 @@ impl Node for Switch {
     }
 }
 
-/// Apply a body `count` times, threading its output back as its next input (so the body's
-/// single input and single output must share a type). Bounded iteration; the body's local state
-/// persists across iterations and ticks.
+/// Apply a body `count` times, threading each output back into its paired input on the next
+/// iteration (a repeat zone). The body may carry **multiple** loop-through values: boundary
+/// inputs and outputs are paired by sorted-name order and must match pairwise in count and type.
+/// A [`LoopIndex`] node inside the body receives the current iteration number.
 pub struct Loop {
     body: Body,
     count: usize,
+    /// Boundary indices paired positionally after sorting each side by name.
+    in_sorted: Vec<usize>,
+    out_sorted: Vec<usize>,
+    /// Body-local indices of `LoopIndex` nodes (injected with the iteration each pass).
+    index_nodes: Vec<usize>,
 }
 
 impl Loop {
@@ -90,13 +96,36 @@ impl Loop {
     }
 
     fn from_body(body: Body, count: usize) -> Self {
-        assert_eq!(body.inputs.len(), 1, "Loop body needs exactly one input");
-        assert_eq!(body.outputs.len(), 1, "Loop body needs exactly one output");
         assert!(
-            body.inputs[0].ty == body.outputs[0].ty,
-            "Loop body input and output types must match (the output feeds back as the input)"
+            !body.inputs.is_empty(),
+            "Loop body needs at least one input"
         );
-        Self { body, count }
+        assert_eq!(
+            body.inputs.len(),
+            body.outputs.len(),
+            "Loop body needs matching input/output counts (each output feeds back into its \
+             paired input)"
+        );
+        let mut in_sorted: Vec<usize> = (0..body.inputs.len()).collect();
+        in_sorted.sort_by_key(|&i| body.inputs[i].name);
+        let mut out_sorted: Vec<usize> = (0..body.outputs.len()).collect();
+        out_sorted.sort_by_key(|&i| body.outputs[i].name);
+        for (&i, &o) in in_sorted.iter().zip(&out_sorted) {
+            assert!(
+                body.inputs[i].ty == body.outputs[o].ty,
+                "Loop pair `{}` -> `{}`: types must match (the output feeds back as the input)",
+                body.outputs[o].name,
+                body.inputs[i].name,
+            );
+        }
+        let index_nodes = body.find_nodes(LOOP_INDEX_TYPE);
+        Self {
+            body,
+            count,
+            in_sorted,
+            out_sorted,
+            index_nodes,
+        }
     }
 }
 
@@ -105,16 +134,18 @@ impl Node for Loop {
         "octans.core.loop"
     }
     fn inputs(&self) -> Vec<PortSpec> {
-        vec![PortSpec::new(
-            self.body.inputs[0].name,
-            self.body.inputs[0].ty.clone(),
-        )]
+        self.body
+            .inputs
+            .iter()
+            .map(|b| PortSpec::new(b.name, b.ty.clone()))
+            .collect()
     }
     fn outputs(&self) -> Vec<PortSpec> {
-        vec![PortSpec::new(
-            self.body.outputs[0].name,
-            self.body.outputs[0].ty.clone(),
-        )]
+        self.body
+            .outputs
+            .iter()
+            .map(|b| PortSpec::new(b.name, b.ty.clone()))
+            .collect()
     }
     fn prepare(&self, registry: &Registry) {
         self.body.prepare(registry);
@@ -126,19 +157,63 @@ impl Node for Loop {
         let state = local
             .downcast_mut::<Vec<Box<dyn Any + Send>>>()
             .expect("Loop local state is the body's state set");
-        let ib = &self.body.inputs[0];
-        let ob = &self.body.outputs[0];
 
-        let mut val = inputs.value(ib.name).clone();
-        for _ in 0..self.count {
+        // Current loop-through values, in pair (sorted-name) order.
+        let mut vals: Vec<Value> = self
+            .in_sorted
+            .iter()
+            .map(|&i| inputs.value(self.body.inputs[i].name).clone())
+            .collect();
+
+        for iter in 0..self.count {
             let mut injected: HashMap<(usize, &'static str), Value> = HashMap::new();
-            injected.insert((ib.node, ib.port), val);
+            for (k, &i) in self.in_sorted.iter().enumerate() {
+                let b = &self.body.inputs[i];
+                injected.insert((b.node, b.port), vals[k].clone());
+            }
+            for &n in &self.index_nodes {
+                injected.insert((n, "i"), Value::new(iter as f64));
+            }
             let store = self.body.run(ctx, state, &injected);
-            val = store
-                .get(&(ob.node, ob.port))
-                .cloned()
-                .expect("loop body produced its output");
+            for (k, &o) in self.out_sorted.iter().enumerate() {
+                let b = &self.body.outputs[o];
+                vals[k] = store
+                    .get(&(b.node, b.port))
+                    .cloned()
+                    .expect("loop body produced its output");
+            }
         }
-        outputs.set_value(ob.name, val);
+        for (k, &o) in self.out_sorted.iter().enumerate() {
+            outputs.set_value(self.body.outputs[o].name, vals[k].clone());
+        }
+    }
+}
+
+/// Stable id of the loop-iteration source node.
+pub const LOOP_INDEX_TYPE: &str = "octans.core.loop_index";
+
+/// Emits the current [`Loop`] iteration (0-based, as `f64`) when placed inside a loop body; at
+/// the top level (or under `Map`) it emits its `i` input's value (default `0`).
+pub struct LoopIndex;
+
+impl Node for LoopIndex {
+    fn node_type(&self) -> &'static str {
+        LOOP_INDEX_TYPE
+    }
+    fn inputs(&self) -> Vec<PortSpec> {
+        vec![PortSpec::with_default(
+            "i",
+            f64::type_spec(),
+            Value::new(0.0f64),
+        )]
+    }
+    fn outputs(&self) -> Vec<PortSpec> {
+        vec![PortSpec::new("value", f64::type_spec())]
+    }
+    fn to_json(&self) -> serde_json::Value {
+        serde_json::json!({})
+    }
+    fn process(&self, _ctx: &Context, _l: &mut dyn Any, inputs: &Inputs, outputs: &mut Outputs) {
+        outputs.set_value("value", inputs.value("i").clone());
     }
 }

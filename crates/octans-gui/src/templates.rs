@@ -181,11 +181,15 @@ impl OctansApp {
     ) -> Option<Box<dyn Node>> {
         let (name, spec) = self.templates.iter().find(|(n, _)| n == template)?;
         let tpl = GroupTemplate::from_spec(name, spec.clone(), self.node_registry.clone()).ok()?;
-        match kind {
-            "map" => Some(Box::new(Map::group(&tpl))),
-            "loop" => Some(Box::new(Loop::group(count, &tpl))),
-            _ => None,
-        }
+        std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| -> Option<Box<dyn Node>> {
+            match kind {
+                "map" => Some(Box::new(Map::group(&tpl))),
+                "loop" => Some(Box::new(Loop::group(count, &tpl))),
+                _ => None,
+            }
+        }))
+        .ok()
+        .flatten()
     }
 
     /// Build a Strategy whose variants are two named templates (used by placement and by redo).
@@ -256,10 +260,11 @@ impl OctansApp {
         let Some((name, spec)) = self.templates.get(idx).cloned() else {
             return;
         };
-        // Loop needs exactly one input and one output boundary (it feeds the output back).
-        if kind == "loop" && (spec.inputs.len() != 1 || spec.outputs.len() != 1) {
+        // Loop pairs boundary outputs back into inputs, so the counts must match (multi-value
+        // loop-through is fine; pairwise types are checked at construction).
+        if kind == "loop" && (spec.inputs.is_empty() || spec.inputs.len() != spec.outputs.len()) {
             self.edit_error = Some(format!(
-                "loop needs a 1-in/1-out template (this one is {}-in/{}-out)",
+                "loop needs matching in/out counts (this template is {}-in/{}-out)",
                 spec.inputs.len(),
                 spec.outputs.len()
             ));

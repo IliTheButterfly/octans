@@ -131,6 +131,9 @@ pub fn register_std_factories(reg: &mut NodeRegistry) {
     });
     // Zero-config nodes.
     reg.register("octans.track.triangulate", |_| Box::new(Triangulate));
+    reg.register("octans.core.loop_index", |_| {
+        Box::new(octans_core::LoopIndex)
+    });
 }
 
 /// Register the standard node types into a [`Catalog`] (for a GUI palette). Each entry is derived
@@ -181,6 +184,7 @@ pub fn register_std_catalog(cat: &mut Catalog) {
     // core structural / generic (representative type & arity)
     cat.add(|| Gather::new::<f64>(2));
     cat.add(|| Scatter::new::<f64>(2));
+    cat.add(|| octans_core::LoopIndex);
     // math / logic / conversions / vectors / image compositor
     register_math_catalog(cat);
     register_vector_catalog(cat);

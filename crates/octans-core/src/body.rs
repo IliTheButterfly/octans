@@ -166,6 +166,16 @@ impl Body {
         }
     }
 
+    /// Indices of body nodes with the given type id (e.g. `Loop` finding its index sources).
+    pub fn find_nodes(&self, type_id: &str) -> Vec<usize> {
+        self.nodes
+            .iter()
+            .enumerate()
+            .filter(|(_, n)| n.node_type() == type_id)
+            .map(|(i, _)| i)
+            .collect()
+    }
+
     /// A fresh per-node state set for one instance/lane of this body.
     pub fn new_state(&self) -> Vec<Box<dyn Any + Send>> {
         self.nodes.iter().map(|n| n.new_local()).collect()
