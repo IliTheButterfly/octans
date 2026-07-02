@@ -203,6 +203,81 @@ impl OctansApp {
     }
 
     /// Build a Map/Loop node over a named template (used by placement and by redo).
+    /// A `NodeRegistry` that can also rebuild composite nodes from a save file: the standard
+    /// factories plus loop/map/strategy/branch_switch factories closing over the file's
+    /// templates (their configs carry `branches` + `count`, baked in by `save_graph`). A factory
+    /// with bad data panics — `load_graph` runs the build under `catch_unwind`.
+    pub(crate) fn composite_factories(
+        templates: &[(String, octans_core::BodySpec)],
+        base: std::sync::Arc<octans_core::NodeRegistry>,
+    ) -> octans_core::NodeRegistry {
+        use std::sync::Arc;
+
+        fn fresh_registry() -> octans_core::Registry {
+            let mut r = octans_core::Registry::new();
+            octans_core::register_primitives(&mut r);
+            octans_nodes::register_node_types(&mut r);
+            octans_nodes::register_tracking_types(&mut r);
+            r
+        }
+        fn tpl(
+            tpls: &[(String, octans_core::BodySpec)],
+            name: &str,
+            base: &Arc<octans_core::NodeRegistry>,
+        ) -> GroupTemplate {
+            let (n, s) = tpls
+                .iter()
+                .find(|(t, _)| t == name)
+                .unwrap_or_else(|| panic!("composite references missing template `{name}`"));
+            GroupTemplate::from_spec(n, s.clone(), base.clone(), &fresh_registry())
+                .unwrap_or_else(|e| panic!("template `{name}` no longer lowers: {e:?}"))
+        }
+        fn cfg_branches(cfg: &serde_json::Value) -> Vec<String> {
+            serde_json::from_value(cfg.get("branches").cloned().unwrap_or_default())
+                .ok()
+                .filter(|b: &Vec<String>| !b.is_empty())
+                .expect("composite config carries its branch templates")
+        }
+        fn leak(s: &str) -> &'static str {
+            Box::leak(s.to_string().into_boxed_str())
+        }
+
+        let mut facs = octans_core::NodeRegistry::new();
+        octans_nodes::register_std_factories(&mut facs);
+        let tpls: Arc<Vec<(String, octans_core::BodySpec)>> = Arc::new(templates.to_vec());
+
+        let (t, b) = (tpls.clone(), base.clone());
+        facs.register("octans.core.loop", move |cfg| {
+            let names = cfg_branches(cfg);
+            let count = cfg.get("count").and_then(|v| v.as_u64()).unwrap_or(1) as usize;
+            Box::new(Loop::group(count.max(1), &tpl(&t, &names[0], &b)))
+        });
+        let (t, b) = (tpls.clone(), base.clone());
+        facs.register("octans.core.map", move |cfg| {
+            let names = cfg_branches(cfg);
+            Box::new(Map::group(&tpl(&t, &names[0], &b)))
+        });
+        let (t, b) = (tpls.clone(), base.clone());
+        facs.register("octans.core.strategy", move |cfg| {
+            let names = cfg_branches(cfg);
+            let mut builder = octans_core::Strategy::builder();
+            for name in &names {
+                builder = builder.group(leak(name), &tpl(&t, name, &b));
+            }
+            Box::new(builder.build())
+        });
+        let (t, b) = (tpls, base);
+        facs.register("octans.core.branch_switch", move |cfg| {
+            let names = cfg_branches(cfg);
+            let mut builder = octans_core::BranchSwitch::builder();
+            for name in &names {
+                builder = builder.group(leak(name), &tpl(&t, name, &b));
+            }
+            Box::new(builder.build())
+        });
+        facs
+    }
+
     pub(crate) fn build_composite(
         &self,
         kind: &str,
@@ -595,6 +670,76 @@ mod tests {
     use crate::scene::SceneKind;
     use crate::OctansApp;
     use octans_core::{Shape, TOMBSTONE_TYPE};
+
+    fn round_trip(kind: SceneKind, file: &str) -> OctansApp {
+        let path = std::env::temp_dir().join(file);
+        let mut app = OctansApp::from_scene(kind);
+        app.graph_path = path.to_string_lossy().into_owned();
+        app.save_graph();
+        assert!(
+            app.io_status.as_deref().unwrap_or("").starts_with("saved"),
+            "{:?}",
+            app.io_status
+        );
+        let mut app2 = OctansApp::from_scene(SceneKind::Diagnostics);
+        app2.graph_path = app.graph_path.clone();
+        app2.load_graph();
+        let _ = std::fs::remove_file(&app.graph_path);
+        assert!(
+            app2.io_status
+                .as_deref()
+                .unwrap_or("")
+                .starts_with("loaded"),
+            "{:?}",
+            app2.io_status
+        );
+        app2
+    }
+
+    /// The loops demo — two Loop composites, a group frame, a feedback pair, LogFmt — survives
+    /// File save → load: composites rebuild from their baked branch/count configs + templates,
+    /// and the reloaded engine computes the same values.
+    #[test]
+    fn save_load_round_trips_loop_composites_and_zones() {
+        let mut app = round_trip(SceneKind::Loops, "octans_test_loops_roundtrip.json");
+        assert_eq!(app.templates.len(), 2);
+        assert_eq!(app.composite_branches.len(), 2);
+        assert_eq!(app.group_frames.len(), 1);
+        assert_eq!(app.graph.feedbacks().count(), 1);
+
+        let fib = app
+            .graph
+            .nodes()
+            .find(|(_, n)| n.node_type() == "octans.core.loop")
+            .map(|(id, _)| id)
+            .unwrap();
+        let t = app
+            .engine
+            .as_mut()
+            .expect("recompiled")
+            .run_tick(&app.graph);
+        assert!(t.ok(), "{:?}", t.faults);
+        assert_eq!(
+            t.output(fib, "s").and_then(|v| v.downcast_ref::<f64>()),
+            Some(&5.0)
+        );
+        assert!(!t.diagnostics.is_empty(), "LogFmt reloaded and logs");
+    }
+
+    /// The branches demo — a BranchSwitch composite — survives save → load and still routes.
+    #[test]
+    fn save_load_round_trips_a_branch_switch() {
+        let mut app = round_trip(SceneKind::Branches, "octans_test_branches_roundtrip.json");
+        assert_eq!(app.templates.len(), 2);
+        let info = app.composite_branches.values().next().unwrap();
+        assert_eq!(info.kind, "branch_switch");
+        let t = app
+            .engine
+            .as_mut()
+            .expect("recompiled")
+            .run_tick(&app.graph);
+        assert!(t.ok(), "{:?}", t.faults);
+    }
 
     /// Two inverts wired in a chain, selected → captured. The unconnected required input and the
     /// unconsumed output become the template's 1-in/1-out boundary.

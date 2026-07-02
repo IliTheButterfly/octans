@@ -134,6 +134,30 @@ pub fn register_std_factories(reg: &mut NodeRegistry) {
     reg.register("octans.core.loop_index", |_| {
         Box::new(octans_core::LoopIndex)
     });
+    // Diagnostics (generic over primitive element types).
+    reg.register("octans.diag.log_fmt", |cfg| {
+        Box::new(LogFmt::from_json(cfg))
+    });
+    reg.register("octans.diag.log", |cfg| {
+        let level = diag::level_of(cfg.get("level").and_then(|v| v.as_str()).unwrap_or("info"));
+        let source = cfg.get("source").and_then(|v| v.as_str()).unwrap_or("log");
+        let elem = cfg
+            .get("elem")
+            .and_then(|v| v.as_str())
+            .unwrap_or("octans.f64");
+        log_dyn(elem, level, source)
+            .unwrap_or_else(|| log_dyn("octans.f64", level, source).unwrap())
+    });
+    reg.register("octans.diag.probe", |cfg| {
+        let level = diag::level_of(cfg.get("level").and_then(|v| v.as_str()).unwrap_or("info"));
+        let label = cfg.get("label").and_then(|v| v.as_str()).unwrap_or("probe");
+        let elem = cfg
+            .get("elem")
+            .and_then(|v| v.as_str())
+            .unwrap_or("octans.f64");
+        probe_dyn(elem, label, level)
+            .unwrap_or_else(|| probe_dyn("octans.f64", label, level).unwrap())
+    });
 }
 
 /// Register the standard node types into a [`Catalog`] (for a GUI palette). Each entry is derived

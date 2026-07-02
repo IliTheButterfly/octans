@@ -19,6 +19,74 @@ fn leak(s: &str) -> &'static str {
     Box::leak(s.to_string().into_boxed_str())
 }
 
+pub(crate) fn level_str(l: LogLevel) -> &'static str {
+    match l {
+        LogLevel::Error => "error",
+        LogLevel::Warning => "warning",
+        LogLevel::Info => "info",
+    }
+}
+
+pub(crate) fn level_of(s: &str) -> LogLevel {
+    match s {
+        "error" => LogLevel::Error,
+        "warning" => LogLevel::Warning,
+        _ => LogLevel::Info,
+    }
+}
+
+/// Instantiate a generic diag node for a primitive element id (how the serde factories cross the
+/// runtime-string → compile-time-type gap). `None` for non-primitive ids.
+macro_rules! for_prims {
+    ($elem:expr, $mk:ident) => {
+        match $elem {
+            "octans.bool" => Some($mk!(bool)),
+            "octans.i32" => Some($mk!(i32)),
+            "octans.i64" => Some($mk!(i64)),
+            "octans.u8" => Some($mk!(u8)),
+            "octans.u16" => Some($mk!(u16)),
+            "octans.u32" => Some($mk!(u32)),
+            "octans.u64" => Some($mk!(u64)),
+            "octans.f32" => Some($mk!(f32)),
+            "octans.f64" => Some($mk!(f64)),
+            _ => None,
+        }
+    };
+}
+
+/// A `Log` over a primitive element id, for deserialization.
+pub fn log_dyn(elem: &str, level: LogLevel, source: &str) -> Option<Box<dyn Node>> {
+    macro_rules! mk {
+        ($t:ty) => {
+            Box::new(Log::<$t>::new(level, source)) as Box<dyn Node>
+        };
+    }
+    for_prims!(elem, mk)
+}
+
+/// A `Probe` over a primitive element id, for deserialization.
+pub fn probe_dyn(elem: &str, label: &str, level: LogLevel) -> Option<Box<dyn Node>> {
+    macro_rules! mk {
+        ($t:ty) => {
+            Box::new(Probe::<$t>::new(label).at(level)) as Box<dyn Node>
+        };
+    }
+    for_prims!(elem, mk)
+}
+
+fn render_for(elem: &str) -> Option<Render> {
+    macro_rules! mk {
+        ($t:ty) => {
+            render_dbg::<$t> as Render
+        };
+    }
+    for_prims!(elem, mk)
+}
+
+fn render_opaque(_: &Value) -> String {
+    "<value>".into()
+}
+
 /// A sink that logs its input value at a fixed severity each tick, tagged with `source`.
 ///
 /// Wire any value into `value`; every tick it produces a `Debug`-rendered
@@ -54,6 +122,13 @@ impl<T: RegisteredType + Debug> Log<T> {
 impl<T: RegisteredType + Debug> Node for Log<T> {
     fn node_type(&self) -> &'static str {
         "octans.diag.log"
+    }
+    fn to_json(&self) -> serde_json::Value {
+        serde_json::json!({
+            "level": level_str(self.level),
+            "source": self.source,
+            "elem": T::type_spec().id,
+        })
     }
     fn inputs(&self) -> Vec<PortSpec> {
         vec![PortSpec::new("value", T::type_spec())]
@@ -97,6 +172,13 @@ impl<T: RegisteredType + Clone + Debug> Probe<T> {
 impl<T: RegisteredType + Clone + Debug> Node for Probe<T> {
     fn node_type(&self) -> &'static str {
         "octans.diag.probe"
+    }
+    fn to_json(&self) -> serde_json::Value {
+        serde_json::json!({
+            "label": self.label,
+            "level": level_str(self.level),
+            "elem": T::type_spec().id,
+        })
     }
     fn inputs(&self) -> Vec<PortSpec> {
         vec![PortSpec::new("in", T::type_spec())]
@@ -165,11 +247,57 @@ impl LogFmt {
             .push((leak(name), T::type_spec(), render_dbg::<T>));
         self
     }
+
+    /// Declare an arg by runtime element id (deserialization). Non-primitive values still fill
+    /// their port and gate the log, but render as `<value>`.
+    pub fn arg_dyn(mut self, name: &str, elem: &str) -> Self {
+        self.args.push((
+            leak(name),
+            TypeSpec::scalar(leak(elem)),
+            render_for(elem).unwrap_or(render_opaque),
+        ));
+        self
+    }
+
+    /// Rebuild from the JSON emitted by this node's `to_json` (the serde factory).
+    pub fn from_json(cfg: &serde_json::Value) -> LogFmt {
+        let str_of = |k: &str, d: &'static str| -> String {
+            cfg.get(k).and_then(|v| v.as_str()).unwrap_or(d).to_string()
+        };
+        let mut lf = LogFmt::new(
+            level_of(&str_of("level", "info")),
+            str_of("source", "log"),
+            str_of("template", ""),
+        );
+        if let Some(args) = cfg.get("args").and_then(|v| v.as_array()) {
+            for a in args {
+                if let (Some(name), Some(elem)) = (
+                    a.get("name").and_then(|v| v.as_str()),
+                    a.get("elem").and_then(|v| v.as_str()),
+                ) {
+                    lf = lf.arg_dyn(name, elem);
+                }
+            }
+        }
+        lf
+    }
 }
 
 impl Node for LogFmt {
     fn node_type(&self) -> &'static str {
         "octans.diag.log_fmt"
+    }
+    fn to_json(&self) -> serde_json::Value {
+        serde_json::json!({
+            "level": level_str(self.level),
+            "source": self.source,
+            "template": self.template,
+            "args": self
+                .args
+                .iter()
+                .map(|(n, ty, _)| serde_json::json!({ "name": n, "elem": ty.id }))
+                .collect::<Vec<_>>(),
+        })
     }
     fn inputs(&self) -> Vec<PortSpec> {
         self.args

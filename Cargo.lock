@@ -1960,6 +1960,7 @@ dependencies = [
  "octans-codegen",
  "octans-core",
  "octans-nodes",
+ "serde",
  "serde_json",
 ]
 

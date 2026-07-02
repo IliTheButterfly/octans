@@ -46,7 +46,7 @@ pub(crate) fn fmt_dur(d: Duration) -> String {
 /// What backs a placed composite node (map/loop/strategy/branch switch): its kind, the
 /// template(s) behind each branch, and the loop count — enough to rebuild it (redo, zone sync)
 /// and to render its branches as tabs.
-#[derive(Clone)]
+#[derive(Clone, serde::Serialize, serde::Deserialize)]
 pub struct CompositeInfo {
     pub kind: String,
     pub branches: Vec<String>,
@@ -367,11 +367,23 @@ impl OctansApp {
             .iter()
             .map(|(i, p)| (*i, p.x, p.y))
             .collect();
+        // Composite nodes (map/loop/strategy/branch_switch) serialize a null config; bake in
+        // what rebuilds them — their branch template names and loop count.
+        let mut spec = self.graph.to_spec();
+        for (id, info) in &self.composite_branches {
+            if let Some(ns) = spec.nodes.get_mut(*id) {
+                ns.config = serde_json::json!({
+                    "branches": info.branches,
+                    "count": info.count,
+                });
+            }
+        }
         let doc = serde_json::json!({
-            "graph": self.graph.to_spec(),
+            "graph": spec,
             "layout": layout,
             "templates": self.templates,
             "frames": self.group_frames,
+            "composites": self.composite_branches,
         });
         let res = serde_json::to_string_pretty(&doc)
             .map_err(|e| e.to_string())
@@ -412,11 +424,39 @@ impl OctansApp {
                     return;
                 }
             };
+        let templates: Vec<(String, octans_core::BodySpec)> = doc
+            .get("templates")
+            .and_then(|t| serde_json::from_value(t.clone()).ok())
+            .unwrap_or_default();
+        let composites: HashMap<usize, CompositeInfo> = doc
+            .get("composites")
+            .and_then(|t| serde_json::from_value(t.clone()).ok())
+            .unwrap_or_default();
         let mut reg = Registry::new();
         octans_core::register_primitives(&mut reg);
         octans_nodes::register_node_types(&mut reg);
         octans_nodes::register_tracking_types(&mut reg);
-        match spec.build(reg, &self.node_registry) {
+        // Composites can't be rebuilt by the plain factories — extend them with the file's
+        // templates. Construction asserts (e.g. mismatched branch signatures) surface as a
+        // load error, not a crash.
+        let built = if composites.is_empty() {
+            spec.build(reg, &self.node_registry)
+        } else {
+            let facs = Self::composite_factories(&templates, self.node_registry.clone());
+            match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| spec.build(reg, &facs)))
+            {
+                Ok(r) => r,
+                Err(_) => {
+                    self.io_status = Some(
+                        "load failed: a composite in the file couldn't be rebuilt \
+                         (missing or incompatible template?)"
+                            .into(),
+                    );
+                    return;
+                }
+            }
+        };
+        match built {
             Ok(graph) => {
                 self.graph = graph;
                 self.strategies.clear();
@@ -437,15 +477,29 @@ impl OctansApp {
                         }
                     }
                 }
-                self.templates = doc
-                    .get("templates")
-                    .and_then(|t| serde_json::from_value(t.clone()).ok())
-                    .unwrap_or_default();
+                self.templates = templates;
+                self.template_counter = self.templates.len();
                 self.group_frames = doc
                     .get("frames")
                     .and_then(|t| serde_json::from_value(t.clone()).ok())
                     .unwrap_or_default();
-                self.composite_branches.clear();
+                self.composite_branches = composites;
+                // A factory-built Strategy hides its handle; rebuild those through the normal
+                // helper so the Pyxis panel can drive them.
+                let strats: Vec<(usize, CompositeInfo)> = self
+                    .composite_branches
+                    .iter()
+                    .filter(|(_, i)| i.kind == "strategy" && i.branches.len() == 2)
+                    .map(|(id, i)| (*id, i.clone()))
+                    .collect();
+                for (id, info) in strats {
+                    if let Some((node, handle)) =
+                        self.build_strategy(&info.branches[0], &info.branches[1])
+                    {
+                        self.graph.replace_node(NodeId(id), node);
+                        self.strategies.push((NodeId(id), handle));
+                    }
+                }
                 self.sel_set.clear();
                 self.rebuild_after_edit();
                 self.undo_stack.clear();
@@ -790,7 +844,7 @@ impl OctansApp {
                     ("➕ feedback", "z⁻¹ pair (dashed purple arc): reader emits last tick's written value; delete either end removes the pair"),
                     ("🔁 loop", "multi-value repeat zone: in/out boundaries pair by name-order; place a loop_index node inside for the iteration"),
                     ("Pyxis panel", "live A/B variants + ⏱ Tune benchmarks them on this machine"),
-                    ("File menu", "save / load graph + layout + templates"),
+                    ("File menu", "save / load everything: graph + layout + templates + zones + composites (loops/switches/maps/strategies rebuild from their templates)"),
                     ("scene: branches", "demo — a BranchSwitch flips invert/blur every 4 ticks; open it fullscreen to watch the ● move"),
                     ("scene: loops", "demo — fib repeat zone, loop_index accumulator, a z⁻¹ counter, and a `fib` zone frame to edit + ♻ sync"),
                 ] {
