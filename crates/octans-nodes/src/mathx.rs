@@ -6,9 +6,12 @@
 //! selectors are **config enums** rendered as dropdowns by the property panel
 //! (`#[param(options = "…")]`).
 
-use octans_core::{Catalog, Context, NodeRegistry};
+use octans_core::{
+    Catalog, Context, Inputs, Node, NodeRegistry, Outputs, PortSpec, RegisteredType, Value,
+};
 use octans_macros::{node, NodeParams};
 use serde::{Deserialize, Serialize};
+use std::any::Any;
 
 // ---------------------------------------------------------------------------
 // Math (f64)
@@ -25,15 +28,20 @@ pub struct Math {
     pub op: String,
 }
 
-#[node(id = "octans.math.math", out = "value", serde, params)]
 impl Math {
-    fn process(
-        &self,
-        #[param(default = 0.0f64)] a: &f64,
-        #[param(default = 0.0f64)] b: &f64,
-        #[param(default = 0.0f64)] c: &f64,
-    ) -> f64 {
-        let (a, b, c) = (*a, *b, *c);
+    /// How many operands `op` consumes — the node exposes exactly these sockets
+    /// (Blender's Math node does the same; `floor` shows one field, `add` two).
+    pub fn arity(op: &str) -> usize {
+        match op {
+            "sqrt" | "abs" | "exp" | "sign" | "round" | "floor" | "ceil" | "trunc" | "fract"
+            | "sin" | "cos" | "tan" | "asin" | "acos" | "atan" | "sinh" | "cosh" | "tanh"
+            | "radians" | "degrees" => 1,
+            "compare" | "wrap" | "multiply_add" => 3,
+            _ => 2,
+        }
+    }
+
+    fn eval(&self, a: f64, b: f64, c: f64) -> f64 {
         match self.op.as_str() {
             "add" => a + b,
             "subtract" => a - b,
@@ -123,6 +131,43 @@ impl Math {
     }
 }
 
+impl Node for Math {
+    fn node_type(&self) -> &'static str {
+        "octans.math.math"
+    }
+    fn to_json(&self) -> serde_json::Value {
+        serde_json::to_value(self).unwrap_or(serde_json::Value::Null)
+    }
+    fn param_schema(&self) -> Option<octans_core::ParamSchema> {
+        Some(Self::node_params())
+    }
+    fn inputs(&self) -> Vec<PortSpec> {
+        ["a", "b", "c"][..Self::arity(&self.op)]
+            .iter()
+            .map(|n| PortSpec::with_default(n, f64::type_spec(), Value::new(0.0f64)))
+            .collect()
+    }
+    fn outputs(&self) -> Vec<PortSpec> {
+        vec![PortSpec::new("value", f64::type_spec())]
+    }
+    fn process(
+        &self,
+        _ctx: &Context,
+        _local: &mut dyn Any,
+        inputs: &Inputs,
+        outputs: &mut Outputs,
+    ) {
+        let get = |p: &str| -> f64 {
+            inputs
+                .get_value(p)
+                .and_then(|v| v.downcast_ref::<f64>())
+                .copied()
+                .unwrap_or(0.0)
+        };
+        outputs.set("value", self.eval(get("a"), get("b"), get("c")));
+    }
+}
+
 // ---------------------------------------------------------------------------
 // Boolean logic & comparison
 // ---------------------------------------------------------------------------
@@ -135,14 +180,17 @@ pub struct BoolMath {
     pub op: String,
 }
 
-#[node(id = "octans.logic.boolean", out = "value", serde, params)]
 impl BoolMath {
-    fn process(
-        &self,
-        #[param(default = false)] a: &bool,
-        #[param(default = false)] b: &bool,
-    ) -> bool {
-        let (a, b) = (*a, *b);
+    /// How many operands `op` consumes (`not` shows a single socket, like Blender).
+    pub fn arity(op: &str) -> usize {
+        if op == "not" {
+            1
+        } else {
+            2
+        }
+    }
+
+    fn eval(&self, a: bool, b: bool) -> bool {
         match self.op.as_str() {
             "and" => a && b,
             "or" => a || b,
@@ -153,6 +201,43 @@ impl BoolMath {
             "not" => !a,
             _ => false,
         }
+    }
+}
+
+impl Node for BoolMath {
+    fn node_type(&self) -> &'static str {
+        "octans.logic.boolean"
+    }
+    fn to_json(&self) -> serde_json::Value {
+        serde_json::to_value(self).unwrap_or(serde_json::Value::Null)
+    }
+    fn param_schema(&self) -> Option<octans_core::ParamSchema> {
+        Some(Self::node_params())
+    }
+    fn inputs(&self) -> Vec<PortSpec> {
+        ["a", "b"][..Self::arity(&self.op)]
+            .iter()
+            .map(|n| PortSpec::with_default(n, bool::type_spec(), Value::new(false)))
+            .collect()
+    }
+    fn outputs(&self) -> Vec<PortSpec> {
+        vec![PortSpec::new("value", bool::type_spec())]
+    }
+    fn process(
+        &self,
+        _ctx: &Context,
+        _local: &mut dyn Any,
+        inputs: &Inputs,
+        outputs: &mut Outputs,
+    ) {
+        let get = |p: &str| -> bool {
+            inputs
+                .get_value(p)
+                .and_then(|v| v.downcast_ref::<bool>())
+                .copied()
+                .unwrap_or(false)
+        };
+        outputs.set("value", self.eval(get("a"), get("b")));
     }
 }
 

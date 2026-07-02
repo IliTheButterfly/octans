@@ -35,12 +35,25 @@ pub(crate) struct ContainerDraw {
     pub scale: f32,
 }
 
-/// A cached, laid-out body view for one template.
+/// A cached, laid-out body view for one template, plus its Blender-style boundary boxes: an
+/// input box on the left and an output box on the right that the zone's values flow through.
 pub(crate) struct BodyCache {
     pub view: ViewGraph,
     pub lay: Layout,
+    /// Union of body nodes AND the two boundary boxes (drives the container size).
     pub bounds: Rect,
+    /// `(boundary name, inner node idx, inner port)` — the template's declared inputs/outputs.
+    pub inputs: Vec<(String, usize, String)>,
+    pub outputs: Vec<(String, usize, String)>,
+    /// The left ("… in") and right ("… out") boundary boxes, body-local space.
+    pub in_box: Rect,
+    pub out_box: Rect,
 }
+
+/// Boundary-box width, body-local units.
+pub(crate) const BOUND_W: f32 = 96.0;
+/// Gap between a boundary box and the body nodes, body-local units.
+pub(crate) const BOUND_GAP: f32 = 46.0;
 
 pub(crate) fn kind_icon(kind: &str) -> &'static str {
     match kind {
@@ -71,12 +84,53 @@ impl OctansApp {
             return false;
         }
         let lay = crate::layout::layout(&view);
-        let mut bounds = lay.rects[0];
+        let mut nodes_bounds = lay.rects[0];
         for r in &lay.rects {
-            bounds = bounds.union(*r);
+            nodes_bounds = nodes_bounds.union(*r);
         }
-        self.body_cache
-            .insert(name.to_string(), BodyCache { view, lay, bounds });
+        // Blender-style boundary boxes: values enter through a box on the left and leave
+        // through one on the right.
+        let inputs: Vec<(String, usize, String)> = spec
+            .inputs
+            .iter()
+            .map(|b| (b.name.clone(), b.node, b.port.clone()))
+            .collect();
+        let outputs: Vec<(String, usize, String)> = spec
+            .outputs
+            .iter()
+            .map(|b| (b.name.clone(), b.node, b.port.clone()))
+            .collect();
+        let box_h = |rows: usize| {
+            crate::layout::TITLE_H + rows.max(1) as f32 * crate::layout::PIN_ROW + 6.0
+        };
+        let cy = nodes_bounds.center().y;
+        let in_box = Rect::from_min_size(
+            egui::pos2(
+                nodes_bounds.min.x - BOUND_GAP - BOUND_W,
+                cy - box_h(inputs.len()) * 0.5,
+            ),
+            egui::vec2(BOUND_W, box_h(inputs.len())),
+        );
+        let out_box = Rect::from_min_size(
+            egui::pos2(
+                nodes_bounds.max.x + BOUND_GAP,
+                cy - box_h(outputs.len()) * 0.5,
+            ),
+            egui::vec2(BOUND_W, box_h(outputs.len())),
+        );
+        let bounds = nodes_bounds.union(in_box).union(out_box);
+        self.body_cache.insert(
+            name.to_string(),
+            BodyCache {
+                view,
+                lay,
+                bounds,
+                inputs,
+                outputs,
+                in_box,
+                out_box,
+            },
+        );
         true
     }
 

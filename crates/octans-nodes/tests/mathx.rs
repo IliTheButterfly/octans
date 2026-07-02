@@ -14,9 +14,11 @@ fn eval_math(op: &str, a: f64, b: f64, c: f64) -> f64 {
         g.add(FloatValue { value: c }),
     );
     let m = g.add(Math { op: op.into() });
-    g.connect(va, "value", m, "a").unwrap();
-    g.connect(vb, "value", m, "b").unwrap();
-    g.connect(vc, "value", m, "c").unwrap();
+    // The node exposes exactly the operands the op uses (Blender-style).
+    let ports = ["a", "b", "c"];
+    for (i, src) in [va, vb, vc].into_iter().enumerate().take(Math::arity(op)) {
+        g.connect(src, "value", m, ports[i]).unwrap();
+    }
     let mut e = Mira::compile(&g).unwrap();
     *e.run_tick(&g)
         .output(m, "value")
@@ -114,7 +116,9 @@ fn bool_math_truth_table() {
         let (va, vb) = (g.add(BoolValue { value: a }), g.add(BoolValue { value: b }));
         let m = g.add(BoolMath { op: op.into() });
         g.connect(va, "value", m, "a").unwrap();
-        g.connect(vb, "value", m, "b").unwrap();
+        if BoolMath::arity(op) > 1 {
+            g.connect(vb, "value", m, "b").unwrap();
+        }
         let mut e = Mira::compile(&g).unwrap();
         *e.run_tick(&g)
             .output(m, "value")

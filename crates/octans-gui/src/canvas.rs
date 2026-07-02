@@ -376,6 +376,112 @@ impl OctansApp {
                         let back = egui::Rect::from_min_max(map(bc.bounds.min), map(bc.bounds.max))
                             .expand(6.0 * zoom);
                         painter.rect_filled(back, CornerRadius::same(4), Color32::from_gray(24));
+
+                        // Blender-style boundary boxes: the zone's values enter through the
+                        // left box and leave through the right one.
+                        let kind_word = match cd.kind.as_str() {
+                            "loop" => "loop",
+                            "map" => "lane",
+                            "branch_switch" => "case",
+                            "strategy" => "variant",
+                            _ => "zone",
+                        };
+                        let bfont = FontId::monospace((9.0 * s * zoom).max(6.0));
+                        let row_y = |bx: &egui::Rect, j: usize| -> f32 {
+                            bx.top() + TITLE_H + (j as f32 + 0.5) * PIN_ROW
+                        };
+                        let port_row = |ports: &[crate::model::PortInfo], port: &str| -> usize {
+                            ports.iter().position(|p| p.name == port).unwrap_or(0)
+                        };
+                        // through-edges first (under everything)
+                        for (j, (_, node, port)) in bc.inputs.iter().enumerate() {
+                            let jrow = port_row(&bc.view.nodes[*node].inputs, port);
+                            let from = map(pos2(bc.in_box.right(), row_y(&bc.in_box, j)));
+                            let to = map(pos2(
+                                bc.lay.rects[*node].left(),
+                                bc.lay.rects[*node].top() + TITLE_H + (jrow as f32 + 0.5) * PIN_ROW,
+                            ));
+                            let col = bc.view.nodes[*node]
+                                .inputs
+                                .get(jrow)
+                                .map(|p| value_color(p.ty_id))
+                                .unwrap_or(Color32::from_gray(120));
+                            painter.line_segment([from, to], Stroke::new(1.0, col));
+                        }
+                        for (j, (_, node, port)) in bc.outputs.iter().enumerate() {
+                            let jrow = port_row(&bc.view.nodes[*node].outputs, port);
+                            let from = map(pos2(
+                                bc.lay.rects[*node].right(),
+                                bc.lay.rects[*node].top() + TITLE_H + (jrow as f32 + 0.5) * PIN_ROW,
+                            ));
+                            let to = map(pos2(bc.out_box.left(), row_y(&bc.out_box, j)));
+                            let col = bc.view.nodes[*node]
+                                .outputs
+                                .get(jrow)
+                                .map(|p| value_color(p.ty_id))
+                                .unwrap_or(Color32::from_gray(120));
+                            painter.line_segment([from, to], Stroke::new(1.0, col));
+                        }
+                        // the two boundary boxes
+                        for (bx, title, rows, is_in) in [
+                            (&bc.in_box, format!("⇥ {kind_word} in"), &bc.inputs, true),
+                            (
+                                &bc.out_box,
+                                format!("{kind_word} out ⇤"),
+                                &bc.outputs,
+                                false,
+                            ),
+                        ] {
+                            let br = egui::Rect::from_min_max(map(bx.min), map(bx.max));
+                            painter.rect_filled(
+                                br,
+                                CornerRadius::same(3),
+                                Color32::from_rgb(44, 58, 58),
+                            );
+                            painter.rect_stroke(
+                                br,
+                                CornerRadius::same(3),
+                                Stroke::new(1.0, Color32::from_rgb(80, 128, 128)),
+                                StrokeKind::Inside,
+                            );
+                            painter.text(
+                                br.min + egui::vec2(4.0, 2.0),
+                                Align2::LEFT_TOP,
+                                title,
+                                bfont.clone(),
+                                Color32::from_gray(210),
+                            );
+                            for (j, (bname, node, port)) in rows.iter().enumerate() {
+                                let y = row_y(bx, j);
+                                let (px, ports) = if is_in {
+                                    (bx.right(), &bc.view.nodes[*node].inputs)
+                                } else {
+                                    (bx.left(), &bc.view.nodes[*node].outputs)
+                                };
+                                let col = ports
+                                    .iter()
+                                    .find(|p| p.name == *port)
+                                    .map(|p| value_color(p.ty_id))
+                                    .unwrap_or(Color32::from_gray(150));
+                                painter.circle_filled(
+                                    map(pos2(px, y)),
+                                    (2.5 * s * zoom).max(1.5),
+                                    col,
+                                );
+                                let (tx, align) = if is_in {
+                                    (bx.right() - 5.0, Align2::RIGHT_CENTER)
+                                } else {
+                                    (bx.left() + 5.0, Align2::LEFT_CENTER)
+                                };
+                                painter.text(
+                                    map(pos2(tx, y)),
+                                    align,
+                                    bname,
+                                    bfont.clone(),
+                                    Color32::from_gray(185),
+                                );
+                            }
+                        }
                         for e in &bc.view.edges {
                             painter.line_segment(
                                 [

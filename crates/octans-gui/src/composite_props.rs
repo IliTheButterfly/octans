@@ -602,3 +602,47 @@ mod ux_tests {
         assert_eq!(app.group_frames.len(), frames_before + 1);
     }
 }
+
+#[cfg(test)]
+mod container_tests {
+    use crate::scene::SceneKind;
+    use crate::OctansApp;
+
+    /// Branch switches get the SAME container treatment as loops: tabs per branch in the header
+    /// draw info, and Blender-style boundary boxes flank the body.
+    #[test]
+    fn branch_switch_containers_have_tabs_and_boundary_boxes() {
+        let app = OctansApp::from_scene(SceneKind::Branches);
+        let (id, cd) = app.containers.iter().next().expect("switch container");
+        assert_eq!(cd.kind, "branch_switch");
+        assert_eq!(cd.branches, vec!["invert_t", "blur_t"], "one tab per case");
+        assert_eq!(app.composite_branches[id].kind, "branch_switch");
+
+        let bc = app.body_cache.get("invert_t").expect("body cached");
+        assert_eq!(bc.inputs.len(), 1, "image flows in through the left box");
+        assert_eq!(bc.outputs.len(), 1, "and out through the right box");
+        assert!(bc.in_box.right() < bc.lay.rects[0].left());
+        assert!(bc.out_box.left() > bc.lay.rects[0].right());
+        assert!(bc.bounds.contains_rect(bc.in_box) && bc.bounds.contains_rect(bc.out_box));
+    }
+
+    /// The Math node exposes exactly the operands its op uses (Blender behavior): `floor` is
+    /// unary, `add` binary, `multiply_add` ternary — and changing the op reshapes the ports.
+    #[test]
+    fn math_sockets_follow_the_op() {
+        let app = OctansApp::from_scene(SceneKind::Diagnostics);
+        let port_names = |op: &str| -> Vec<&'static str> {
+            app.node_registry
+                .build("octans.math.math", &serde_json::json!({ "op": op }))
+                .unwrap()
+                .inputs()
+                .iter()
+                .map(|p| p.name)
+                .collect()
+        };
+        assert_eq!(port_names("floor"), vec!["a"]);
+        assert_eq!(port_names("add"), vec!["a", "b"]);
+        assert_eq!(port_names("multiply_add"), vec!["a", "b", "c"]);
+        assert_eq!(port_names("wrap"), vec!["a", "b", "c"]);
+    }
+}
