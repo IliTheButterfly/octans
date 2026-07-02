@@ -233,6 +233,7 @@ pub struct OctansApp {
 
     /// Last known canvas size (for fit-view).
     pub(crate) canvas_size: egui::Vec2,
+    pub(crate) show_help: bool,
 
     // structural editing: selection set + data-defined group templates
     pub(crate) sel_set: HashSet<usize>,
@@ -304,6 +305,7 @@ impl OctansApp {
             graph_path: "octans_graph.json".to_string(),
             io_status: None,
             canvas_size: egui::vec2(800.0, 600.0),
+            show_help: false,
             sel_set: HashSet::new(),
             templates: Vec::new(),
             template_counter: 0,
@@ -637,6 +639,40 @@ impl OctansApp {
         self.tick_count += 1;
     }
 
+    fn help_window(&mut self, ctx: &egui::Context) {
+        if !self.show_help {
+            return;
+        }
+        let mut open = true;
+        egui::Window::new("help — controls")
+            .open(&mut open)
+            .default_width(360.0)
+            .show(ctx, |ui| {
+                for (k, v) in [
+                    ("click node", "select (inspector: outputs, params, input sockets)"),
+                    ("shift+click nodes", "multi-select → capture as template (palette)"),
+                    ("drag node", "move it (position survives edits)"),
+                    ("drag background / scroll", "pan / zoom · F fits the graph"),
+                    ("drag output pin → input pin", "connect (type-checked)"),
+                    ("right-click input pin", "disconnect"),
+                    ("Delete", "delete the selected node"),
+                    ("Ctrl+D", "duplicate the selected node"),
+                    ("Ctrl+Z / Ctrl+Shift+Z", "undo / redo"),
+                    ("🎨 palette", "search + add nodes; gather/scatter/switch with type & arity; templates → group / ∥ map / 🔁 loop / ⚖ strategy"),
+                    ("Pyxis panel", "live A/B variants + ⏱ Tune benchmarks them on this machine"),
+                    ("File menu", "save / load graph + layout + templates"),
+                ] {
+                    ui.horizontal(|ui| {
+                        ui.monospace(format!("{k:<26}"));
+                        ui.weak(v);
+                    });
+                }
+            });
+        if !open {
+            self.show_help = false;
+        }
+    }
+
     fn toolbar_ui(&mut self, ui: &mut egui::Ui) {
         let mut do_save = false;
         let mut do_load = false;
@@ -719,6 +755,7 @@ impl OctansApp {
             ui.separator();
             ui.checkbox(&mut self.show_latency_overlay, "latency overlay");
             ui.toggle_value(&mut self.show_palette, "🎨 palette");
+            ui.toggle_value(&mut self.show_help, "❓");
             if let Some(err) = &self.compile_error {
                 ui.separator();
                 ui.colored_label(
@@ -782,6 +819,7 @@ impl eframe::App for OctansApp {
         egui::CentralPanel::default().show(ctx, |ui| self.canvas_ui(ui));
         self.inspector_window(ctx);
         self.palette_window(ctx);
+        self.help_window(ctx);
 
         // Delete the selected node with the Delete key (unless a text field has focus).
         if let Some(sel) = self.selected {

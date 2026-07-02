@@ -199,10 +199,28 @@ impl OctansApp {
                 let wy = wr.top() + TITLE_H + (j as f32 + 0.5) * PIN_ROW;
                 let pin = cam.to_screen(pos2(wr.left(), wy), origin);
                 painter.circle_filled(pin, 3.5 * zoom, type_color(&p.ty));
+                // Unconnected sockets show their effective value inline (Blender-style).
+                let wired = self
+                    .view
+                    .edges
+                    .iter()
+                    .any(|e| e.to == vn.id && e.to_port == p.name);
+                let label = if wired {
+                    format!("{}: {}", p.name, p.ty)
+                } else {
+                    match self
+                        .graph
+                        .input_default(vn.id, &p.name)
+                        .and_then(crate::inspector::scalar_components)
+                    {
+                        Some(c) if c.len() == 1 => format!("{} = {:.3}", p.name, c[0]),
+                        _ => format!("{}: {}", p.name, p.ty),
+                    }
+                };
                 painter.text(
                     cam.to_screen(pos2(wr.left() + 10.0, wy), origin),
                     Align2::LEFT_CENTER,
-                    format!("{}: {}", p.name, p.ty),
+                    label,
                     pin_font.clone(),
                     Color32::from_gray(190),
                 );
