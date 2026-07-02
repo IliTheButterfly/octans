@@ -12,6 +12,7 @@ pub mod log_panel;
 pub mod model;
 pub mod palette;
 pub mod params;
+pub mod preview;
 pub mod profiler;
 pub mod pyxis;
 pub mod scene;
@@ -243,6 +244,12 @@ pub struct OctansApp {
     // structural editing: selection set + data-defined group templates
     pub(crate) sel_set: HashSet<usize>,
     pub(crate) templates: Vec<(String, BodySpec)>,
+    /// Visible group frames: template name + the member node ids of one instantiation.
+    pub(crate) group_frames: Vec<(String, Vec<usize>)>,
+    /// Which templates back a composite node (map/loop/strategy/branch_switch), for the tab view.
+    pub(crate) composite_branches: HashMap<usize, Vec<String>>,
+    /// Selected tab in the inspector's branch view.
+    pub(crate) branch_tab: usize,
     pub(crate) template_counter: usize,
     pub(crate) loop_count: usize,
     /// Variant pickers for strategy-from-templates.
@@ -317,6 +324,9 @@ impl OctansApp {
             vp_scale: 40.0,
             sel_set: HashSet::new(),
             templates: Vec::new(),
+            group_frames: Vec::new(),
+            composite_branches: HashMap::new(),
+            branch_tab: 0,
             template_counter: 0,
             loop_count: 3,
             strat_a: 0,
@@ -340,6 +350,7 @@ impl OctansApp {
             "graph": self.graph.to_spec(),
             "layout": layout,
             "templates": self.templates,
+            "frames": self.group_frames,
         });
         let res = serde_json::to_string_pretty(&doc)
             .map_err(|e| e.to_string())
@@ -409,6 +420,11 @@ impl OctansApp {
                     .get("templates")
                     .and_then(|t| serde_json::from_value(t.clone()).ok())
                     .unwrap_or_default();
+                self.group_frames = doc
+                    .get("frames")
+                    .and_then(|t| serde_json::from_value(t.clone()).ok())
+                    .unwrap_or_default();
+                self.composite_branches.clear();
                 self.sel_set.clear();
                 self.rebuild_after_edit();
                 self.undo_stack.clear();
@@ -443,6 +459,38 @@ impl OctansApp {
             }
             None => self.edit_error = Some(format!("can't duplicate `{type_id}` (no factory)")),
         }
+    }
+
+    /// Create a feedback pair of the palette's chosen element type, probing a zero-ish initial
+    /// value through the type's deserializer (numeric/bool types work; others are refused).
+    pub(crate) fn add_feedback_ui(&mut self) {
+        let elem: &'static str = Box::leak(self.palette_elem.clone().into_boxed_str());
+        let Some(de) = self.graph.registry().deserializer(elem) else {
+            self.edit_error = Some(format!(
+                "`{elem}` has no deserializer — can't seed feedback"
+            ));
+            return;
+        };
+        let Some((initial, initial_json)) = [
+            serde_json::json!(0.0),
+            serde_json::json!(0),
+            serde_json::json!(false),
+        ]
+        .into_iter()
+        .find_map(|j| de(&j).map(|v| (v, j))) else {
+            self.edit_error = Some(format!("couldn't build an initial `{elem}` value"));
+            return;
+        };
+        let ty = octans_core::TypeSpec::scalar(elem);
+        let (reader, writer) = self.graph.add_feedback(ty, initial);
+        self.push_edit(history::EditAction::Feedback {
+            reader: reader.0,
+            writer: writer.0,
+            elem: elem.to_string(),
+            initial: initial_json,
+            added: true,
+        });
+        self.rebuild_after_edit();
     }
 
     /// Reset the camera so the whole graph fits the canvas — F.
@@ -493,7 +541,35 @@ impl OctansApp {
     }
 
     /// Remove a node (tombstone — keeps other NodeIds stable), recording the edit, and recompile.
+    /// Feedback ends delete as a PAIR (reader+writer+portal), recorded as a Feedback edit.
     pub(crate) fn delete_node(&mut self, id: NodeId) {
+        if let Some((reader, writer, ty, initial)) = self
+            .graph
+            .feedback_details(id)
+            .map(|(r, w, t, v)| (r, w, t.clone(), v.clone()))
+        {
+            let initial_json = self
+                .graph
+                .registry()
+                .serializer(ty.id)
+                .and_then(|ser| ser(&initial))
+                .unwrap_or(serde_json::Value::Null);
+            self.graph.remove_feedback(id);
+            self.sel_set.remove(&reader.0);
+            self.sel_set.remove(&writer.0);
+            if self.selected == Some(reader) || self.selected == Some(writer) {
+                self.selected = None;
+            }
+            self.push_edit(history::EditAction::Feedback {
+                reader: reader.0,
+                writer: writer.0,
+                elem: ty.id.to_string(),
+                initial: initial_json,
+                added: false,
+            });
+            self.rebuild_after_edit();
+            return;
+        }
         let Some((type_id, config)) = self
             .graph
             .node(id)
@@ -628,6 +704,8 @@ impl OctansApp {
         self.undo_stack.clear();
         self.redo_stack.clear();
         self.sel_set.clear();
+        self.group_frames.clear();
+        self.composite_branches.clear();
     }
 
     /// Fold one tick's results into the panels' state.

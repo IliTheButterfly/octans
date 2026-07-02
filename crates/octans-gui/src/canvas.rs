@@ -107,6 +107,69 @@ impl OctansApp {
             }
         }
 
+        // Group frames (behind everything): a labeled translucent box around each template
+        // instantiation's surviving members — the "you can see the groups" layer.
+        for (name, members) in &self.group_frames {
+            let mut bounds: Option<egui::Rect> = None;
+            for &m in members {
+                if self.view.nodes.get(m).map(|n| n.dead).unwrap_or(true) {
+                    continue;
+                }
+                let r = self.layout.rects[m];
+                bounds = Some(bounds.map_or(r, |b| b.union(r)));
+            }
+            let Some(b) = bounds else { continue };
+            let r = cam.to_screen_rect(b.expand(14.0), origin);
+            painter.rect_filled(
+                r,
+                CornerRadius::same(8),
+                Color32::from_rgba_unmultiplied(90, 130, 200, 14),
+            );
+            painter.rect_stroke(
+                r,
+                CornerRadius::same(8),
+                Stroke::new(1.0, Color32::from_rgba_unmultiplied(120, 160, 220, 90)),
+                StrokeKind::Inside,
+            );
+            painter.text(
+                r.min + egui::vec2(6.0, 2.0),
+                Align2::LEFT_TOP,
+                format!("⬛ {name}"),
+                FontId::monospace((10.0 * zoom).max(7.0)),
+                Color32::from_rgba_unmultiplied(150, 185, 235, 200),
+            );
+        }
+
+        // Feedback (z⁻¹) arcs: writer → reader, dashed purple — the loop you can see.
+        for (reader, writer, _ty) in self.graph.feedbacks() {
+            let (Some(rn), Some(wn)) =
+                (self.view.nodes.get(reader.0), self.view.nodes.get(writer.0))
+            else {
+                continue;
+            };
+            if rn.dead || wn.dead {
+                continue;
+            }
+            let a = cam.to_screen(self.layout.rects[writer.0].right_center(), origin);
+            let b = cam.to_screen(self.layout.rects[reader.0].left_center(), origin);
+            let purple = Color32::from_rgb(190, 130, 235);
+            let mid = egui::pos2((a.x + b.x) / 2.0, a.y.min(b.y) - 40.0 * zoom);
+            // two dashed segments via the raised midpoint — an unmistakable "loops back" arc
+            painter.add(egui::Shape::dashed_line(
+                &[a, mid, b],
+                Stroke::new(1.5, purple),
+                6.0,
+                4.0,
+            ));
+            painter.text(
+                mid,
+                Align2::CENTER_BOTTOM,
+                "z⁻¹",
+                FontId::monospace((10.0 * zoom).max(7.0)),
+                purple,
+            );
+        }
+
         // Edges first (under the nodes).
         for e in &self.view.edges {
             if let (Some(&p0), Some(&p1)) = (

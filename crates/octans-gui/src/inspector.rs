@@ -238,6 +238,7 @@ impl OctansApp {
         // (Re)load the editable config when the selection changes.
         if self.param_edit.as_ref().map(|(n, _)| *n) != Some(sel.0) {
             self.param_edit = Some((sel.0, cfg.clone()));
+            self.branch_tab = 0;
         }
 
         let mut open = true;
@@ -256,6 +257,32 @@ impl OctansApp {
                     delete = true;
                 }
                 ui.separator();
+
+                // Composite nodes (map/loop/strategy/branch switch): show their template bodies
+                // as TABS — the Mindstorms-style "see the branches" view, and how you look
+                // inside a group-backed node.
+                if let Some(branches) = self.composite_branches.get(&sel.0).cloned() {
+                    ui.strong("branches");
+                    ui.horizontal(|ui| {
+                        for (i, name) in branches.iter().enumerate() {
+                            if ui.selectable_label(self.branch_tab == i, name).clicked() {
+                                self.branch_tab = i;
+                            }
+                        }
+                    });
+                    let tab = self.branch_tab.min(branches.len().saturating_sub(1));
+                    if let Some((_, spec)) = self
+                        .templates
+                        .iter()
+                        .find(|(n, _)| *n == branches[tab])
+                        .cloned()
+                    {
+                        self.body_preview(ui, &spec, 120.0);
+                    } else {
+                        ui.weak("(template no longer exists)");
+                    }
+                    ui.separator();
+                }
 
                 // Parameters (editable config): schema-driven widgets when the node has a
                 // `ParamSchema` (docs as tooltips, sliders for ranged fields), generic JSON

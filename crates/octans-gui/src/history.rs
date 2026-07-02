@@ -72,6 +72,14 @@ pub enum EditAction {
         before: Option<Value>,
         after: Option<Value>,
     },
+    /// A feedback pair created (`added: true`) or deleted (`added: false`). Undo inverts.
+    Feedback {
+        reader: usize,
+        writer: usize,
+        elem: String,
+        initial: Value,
+        added: bool,
+    },
     /// A Map/Loop/Strategy placed over named template(s). Redo rebuilds it from the templates'
     /// BodySpecs (kept in the app's template list), so the closure-carrying node is reproducible.
     AddComposite {
@@ -237,6 +245,30 @@ impl OctansApp {
                     }
                 }
             }
+            EditAction::Feedback {
+                reader,
+                writer,
+                elem,
+                initial,
+                added,
+            } => {
+                let make = *added == forward;
+                if make {
+                    let elem_static: &'static str = Box::leak(elem.clone().into_boxed_str());
+                    let ty = octans_core::TypeSpec::scalar(elem_static);
+                    if let Some(v) = self
+                        .graph
+                        .registry()
+                        .deserializer(elem_static)
+                        .and_then(|de| de(initial))
+                    {
+                        self.graph
+                            .restore_feedback(NodeId(*reader), NodeId(*writer), ty, v);
+                    }
+                } else {
+                    self.graph.remove_feedback(NodeId(*reader));
+                }
+            }
             EditAction::AddComposite {
                 id,
                 kind,
@@ -253,13 +285,25 @@ impl OctansApp {
                                 self.strategies.push((NodeId(*id), handle));
                             }
                         }
+                    } else if kind == "branch_switch" {
+                        if let Some(tb) = template_b {
+                            if let Some(node) = self.build_branch_switch(template, tb) {
+                                self.graph.replace_node(NodeId(*id), node);
+                            }
+                        }
                     } else if let Some(node) = self.build_composite(kind, template, *count) {
                         self.graph.replace_node(NodeId(*id), node);
                     }
+                    let mut branches = vec![template.clone()];
+                    if let Some(tb) = template_b {
+                        branches.push(tb.clone());
+                    }
+                    self.composite_branches.insert(*id, branches);
                 } else {
                     self.graph.remove_node(NodeId(*id));
                     self.manual_pos.remove(id);
                     self.strategies.retain(|(n, _)| n.0 != *id);
+                    self.composite_branches.remove(id);
                 }
             }
         }

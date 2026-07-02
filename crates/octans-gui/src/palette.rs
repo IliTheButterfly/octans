@@ -82,6 +82,15 @@ impl OctansApp {
                     {
                         structural = Some("octans.core.switch");
                     }
+                    if ui
+                        .button("➕ feedback")
+                        .on_hover_text(
+                            "a z⁻¹ pair: the reader emits what the writer received last tick",
+                        )
+                        .clicked()
+                    {
+                        structural = Some("feedback");
+                    }
                 });
                 ui.separator();
 
@@ -150,11 +159,15 @@ impl OctansApp {
             self.add_node_from_catalog(type_id);
         }
         if let Some(type_id) = structural {
-            let cfg = serde_json::json!({
-                "elem": self.palette_elem,
-                "arity": self.palette_arity,
-            });
-            self.add_node_with_config(type_id, cfg);
+            if type_id == "feedback" {
+                self.add_feedback_ui();
+            } else {
+                let cfg = serde_json::json!({
+                    "elem": self.palette_elem,
+                    "arity": self.palette_arity,
+                });
+                self.add_node_with_config(type_id, cfg);
+            }
         }
     }
 }

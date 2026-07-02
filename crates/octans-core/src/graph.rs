@@ -246,6 +246,14 @@ impl Graph {
             .map(|r| (NodeId(r.reader), NodeId(r.writer)))
     }
 
+    /// Full details of the feedback pair containing `node`: `(reader, writer, type, initial)`.
+    pub fn feedback_details(&self, node: NodeId) -> Option<(NodeId, NodeId, &TypeSpec, &Value)> {
+        self.feedback_recs
+            .iter()
+            .find(|r| r.reader == node.0 || r.writer == node.0)
+            .map(|r| (NodeId(r.reader), NodeId(r.writer), &r.ty, &r.initial))
+    }
+
     /// Iterate every first-class feedback pair as `(reader, writer, element type)`.
     pub fn feedbacks(&self) -> impl Iterator<Item = (NodeId, NodeId, &TypeSpec)> + '_ {
         self.feedback_recs

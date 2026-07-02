@@ -165,6 +165,8 @@ impl OctansApp {
                         )
                     })
                     .collect();
+                let members: Vec<usize> = nodes.iter().map(|(i, _, _)| *i).collect();
+                self.group_frames.push((name.clone(), members));
                 self.push_edit(EditAction::AddMany { nodes, edges });
                 self.rebuild_after_edit();
             }
@@ -219,6 +221,66 @@ impl OctansApp {
         .ok()
     }
 
+    /// Build a BranchSwitch (Mindstorms-style tabbed switch) whose branches are two named
+    /// templates. catch_unwind: the builder asserts matching boundary signatures.
+    pub(crate) fn build_branch_switch(&self, ta: &str, tb: &str) -> Option<Box<dyn Node>> {
+        fn leak(s: &str) -> &'static str {
+            Box::leak(s.to_string().into_boxed_str())
+        }
+        let (na, sa) = self.templates.iter().find(|(n, _)| n == ta)?;
+        let (nb, sb) = self.templates.iter().find(|(n, _)| n == tb)?;
+        let tpl_a = GroupTemplate::from_spec(na, sa.clone(), self.node_registry.clone()).ok()?;
+        let tpl_b = GroupTemplate::from_spec(nb, sb.clone(), self.node_registry.clone()).ok()?;
+        let (name_a, name_b) = (leak(na), leak(nb));
+        std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            Box::new(
+                octans_core::BranchSwitch::builder()
+                    .group(name_a, &tpl_a)
+                    .group(name_b, &tpl_b)
+                    .build(),
+            ) as Box<dyn Node>
+        }))
+        .ok()
+    }
+
+    /// Place a BranchSwitch over templates `a`/`b`: a `select` data input picks which branch
+    /// runs each tick (recorded, undoable; the inspector shows the branches as tabs).
+    pub fn add_branch_switch(&mut self, a: usize, b: usize) {
+        if a == b {
+            self.edit_error = Some("pick two different templates".into());
+            return;
+        }
+        let (Some((na, sa)), Some((nb, sb))) = (self.templates.get(a), self.templates.get(b))
+        else {
+            return;
+        };
+        let names = |v: &[BoundarySpec]| {
+            let mut n: Vec<String> = v.iter().map(|b| b.name.clone()).collect();
+            n.sort();
+            n
+        };
+        if names(&sa.inputs) != names(&sb.inputs) || names(&sa.outputs) != names(&sb.outputs) {
+            self.edit_error = Some("branches need matching boundary port names".into());
+            return;
+        }
+        let (na, nb) = (na.clone(), nb.clone());
+        let Some(node) = self.build_branch_switch(&na, &nb) else {
+            self.edit_error = Some("branches' port types don't match".into());
+            return;
+        };
+        let id = self.graph.add_boxed(node);
+        self.composite_branches
+            .insert(id.0, vec![na.clone(), nb.clone()]);
+        self.push_edit(EditAction::AddComposite {
+            id: id.0,
+            kind: "branch_switch".to_string(),
+            template: na,
+            count: 0,
+            template_b: Some(nb),
+        });
+        self.rebuild_after_edit();
+    }
+
     /// Place a Strategy over templates `a`/`b` (recorded, undoable; shows up in the Pyxis panel).
     pub fn add_strategy(&mut self, a: usize, b: usize) {
         if a == b {
@@ -245,6 +307,8 @@ impl OctansApp {
         };
         let id = self.graph.add_boxed(node);
         self.strategies.push((id, handle));
+        self.composite_branches
+            .insert(id.0, vec![na.clone(), nb.clone()]);
         self.push_edit(EditAction::AddComposite {
             id: id.0,
             kind: "strategy".to_string(),
@@ -275,6 +339,7 @@ impl OctansApp {
             return;
         };
         let id = self.graph.add_boxed(node);
+        self.composite_branches.insert(id.0, vec![name.clone()]);
         self.push_edit(EditAction::AddComposite {
             id: id.0,
             kind: kind.to_string(),
@@ -306,7 +371,8 @@ impl OctansApp {
             ui.label("loop count");
             ui.add(egui::DragValue::new(&mut self.loop_count).range(1..=64));
         });
-        for (i, (name, spec)) in self.templates.iter().enumerate() {
+        let specs: Vec<(String, octans_core::BodySpec)> = self.templates.clone();
+        for (i, (name, spec)) in specs.iter().enumerate() {
             ui.horizontal(|ui| {
                 ui.strong(name);
                 ui.weak(format!(
@@ -337,10 +403,16 @@ impl OctansApp {
                     action = Some(("loop", i));
                 }
             });
+            egui::CollapsingHeader::new("peek inside")
+                .id_salt(("tpl-preview", i))
+                .show(ui, |ui| {
+                    self.body_preview(ui, spec, 100.0);
+                });
         }
 
         // strategy-from-templates: pick two variants with matching boundaries
         let mut make_strategy = false;
+        let mut make_branch_switch = false;
         if self.templates.len() >= 2 {
             ui.horizontal(|ui| {
                 ui.label("⚖");
@@ -369,6 +441,16 @@ impl OctansApp {
                 {
                     make_strategy = true;
                 }
+                if ui
+                    .button("🔀 branch switch")
+                    .on_hover_text(
+                        "Mindstorms-style: a `select` input picks which branch runs each tick \
+                         (inspector shows the branches as tabs)",
+                    )
+                    .clicked()
+                {
+                    make_branch_switch = true;
+                }
             });
         }
 
@@ -377,6 +459,9 @@ impl OctansApp {
         }
         if make_strategy {
             self.add_strategy(self.strat_a, self.strat_b);
+        }
+        if make_branch_switch {
+            self.add_branch_switch(self.strat_a, self.strat_b);
         }
         match action {
             Some(("group", i)) => self.instantiate_template(i),
@@ -544,6 +629,131 @@ mod tests {
         app.undo(); // the strategy itself
         assert!(app.strategies.is_empty());
         assert_eq!(app.graph.node(sid).unwrap().node_type(), TOMBSTONE_TYPE);
+    }
+
+    #[test]
+    fn instantiation_records_a_visible_group_frame() {
+        let (mut app, _, _) = app_with_invert_template();
+        assert!(app.group_frames.is_empty());
+        let before = app.graph.node_count();
+        app.instantiate_template(0);
+        assert_eq!(app.group_frames.len(), 1);
+        let (name, members) = &app.group_frames[0];
+        assert_eq!(name, "group1");
+        assert_eq!(
+            members,
+            &vec![before, before + 1],
+            "frame wraps the inlined nodes"
+        );
+    }
+
+    #[test]
+    fn branch_switch_places_runs_and_round_trips_undo() {
+        let mut app = OctansApp::from_scene(SceneKind::Diagnostics);
+        let cam = octans_core::NodeId(0);
+        // branch 0: invert; branch 1: gamma(1.0) = identity — same image_0 boundary.
+        let inv = app.add_node_from_catalog("octans.image.invert").unwrap();
+        assert!(app.try_connect(cam, "frame", inv, "image"));
+        app.sel_set.insert(inv.0);
+        app.capture_selection();
+        app.sel_set.clear();
+        let gam = app.add_node_from_catalog("octans.image.gamma").unwrap();
+        assert!(app.try_connect(cam, "frame", gam, "image"));
+        app.sel_set.insert(gam.0);
+        app.capture_selection();
+        app.sel_set.clear();
+
+        app.add_branch_switch(0, 1);
+        assert!(app.edit_error.is_none(), "{:?}", app.edit_error);
+        let sw = octans_core::NodeId(app.graph.node_count() - 1);
+        assert_eq!(
+            app.graph.node(sw).unwrap().node_type(),
+            "octans.core.branch_switch"
+        );
+        assert_eq!(
+            app.composite_branches.get(&sw.0),
+            Some(&vec!["group1".to_string(), "group2".to_string()]),
+            "branch tabs know their templates"
+        );
+        assert!(app.try_connect(cam, "frame", sw, "image_0"));
+        // select defaults to 0 (invert); type 1 into the socket → identity branch.
+        let e = app.engine.as_mut().unwrap();
+        let t0 = e.run_tick(&app.graph);
+        let src = t0
+            .output(cam, "frame")
+            .unwrap()
+            .downcast_ref::<octans_nodes::Image>()
+            .unwrap()
+            .clone();
+        let out0 = t0
+            .output(sw, "image_0")
+            .unwrap()
+            .downcast_ref::<octans_nodes::Image>()
+            .unwrap()
+            .clone();
+        assert!(out0.px.iter().zip(&src.px).all(|(&a, &s)| a == 255 - s));
+
+        app.graph
+            .set_input_default(sw, "select", octans_core::Value::new(1u32))
+            .unwrap();
+        let e = app.engine.as_mut().unwrap();
+        let t1 = e.run_tick(&app.graph);
+        let out1 = t1
+            .output(sw, "image_0")
+            .unwrap()
+            .downcast_ref::<octans_nodes::Image>()
+            .unwrap()
+            .clone();
+        assert_eq!(out1.px, src.px, "branch 1 (gamma 1.0) is the identity");
+
+        // undo the wire + the switch → tab registration cleared; redo restores it.
+        app.undo();
+        app.undo();
+        assert!(!app.composite_branches.contains_key(&sw.0));
+        app.redo();
+        assert!(app.composite_branches.contains_key(&sw.0));
+    }
+
+    #[test]
+    fn feedback_pair_places_counts_and_undoes_as_a_pair() {
+        let mut app = OctansApp::from_scene(SceneKind::Diagnostics);
+        app.palette_elem = "octans.f64".to_string();
+        app.add_feedback_ui();
+        assert_eq!(app.graph.feedbacks().count(), 1);
+        let (reader, writer, _) = app.graph.feedbacks().next().unwrap();
+        let (reader, writer) = (reader, writer);
+
+        // reader → +1 → writer counter, wired in the editor
+        let m = app.add_node_from_catalog("octans.math.math").unwrap();
+        assert!(app.try_connect(reader, "value", m, "a"));
+        app.graph
+            .set_input_default(m, "b", octans_core::Value::new(1.0f64))
+            .unwrap();
+        assert!(app.try_connect(m, "value", writer, "value"));
+
+        let e = app.engine.as_mut().unwrap();
+        let mut seen = Vec::new();
+        for _ in 0..3 {
+            let t = e.run_tick(&app.graph);
+            seen.push(
+                *t.output(reader, "value")
+                    .unwrap()
+                    .downcast_ref::<f64>()
+                    .unwrap(),
+            );
+        }
+        assert_eq!(seen, [0.0, 1.0, 2.0]);
+
+        // Deleting either end removes the PAIR (recorded); undo restores both + the record.
+        app.delete_node(writer);
+        assert_eq!(app.graph.feedbacks().count(), 0);
+        assert_eq!(app.graph.node(reader).unwrap().node_type(), TOMBSTONE_TYPE);
+        app.undo();
+        assert_eq!(app.graph.feedbacks().count(), 1);
+        assert_eq!(
+            app.graph.node(reader).unwrap().node_type(),
+            "octans.core.portal_read"
+        );
     }
 
     #[test]
