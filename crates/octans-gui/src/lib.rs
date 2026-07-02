@@ -231,6 +231,9 @@ pub struct OctansApp {
     pub(crate) graph_path: String,
     pub(crate) io_status: Option<String>,
 
+    /// Last known canvas size (for fit-view).
+    pub(crate) canvas_size: egui::Vec2,
+
     // structural editing: selection set + data-defined group templates
     pub(crate) sel_set: HashSet<usize>,
     pub(crate) templates: Vec<(String, BodySpec)>,
@@ -297,6 +300,7 @@ impl OctansApp {
             param_edit: None,
             graph_path: "octans_graph.json".to_string(),
             io_status: None,
+            canvas_size: egui::vec2(800.0, 600.0),
             sel_set: HashSet::new(),
             templates: Vec::new(),
             template_counter: 0,
@@ -387,6 +391,53 @@ impl OctansApp {
             }
             Err(e) => self.io_status = Some(format!("load failed: {e:?}")),
         }
+    }
+
+    /// Duplicate a node (same type + config), placed beside the original — Ctrl+D.
+    pub fn duplicate_node(&mut self, id: NodeId) {
+        let Some((type_id, cfg)) = self
+            .graph
+            .node(id)
+            .map(|n| (n.node_type().to_string(), n.to_json()))
+        else {
+            return;
+        };
+        let new_id = if cfg.is_null() {
+            self.add_node_from_catalog(&type_id)
+        } else {
+            self.add_node_with_config(&type_id, cfg)
+                .or_else(|| self.add_node_from_catalog(&type_id))
+        };
+        match new_id {
+            Some(nid) => {
+                let pos = self.layout.rects[id.0].min + egui::vec2(28.0, 28.0);
+                self.manual_pos.insert(nid.0, pos);
+                self.relayout();
+                self.selected = Some(nid);
+            }
+            None => self.edit_error = Some(format!("can't duplicate `{type_id}` (no factory)")),
+        }
+    }
+
+    /// Reset the camera so the whole graph fits the canvas — F.
+    pub(crate) fn fit_view(&mut self) {
+        let mut bounds: Option<egui::Rect> = None;
+        for vn in &self.view.nodes {
+            if vn.dead {
+                continue;
+            }
+            let r = self.layout.rects[vn.id.0];
+            bounds = Some(bounds.map_or(r, |b| b.union(r)));
+        }
+        let Some(b) = bounds else {
+            return;
+        };
+        let avail = self.canvas_size.max(egui::vec2(200.0, 200.0));
+        let zoom = (((avail.x - 80.0) / b.width().max(1.0))
+            .min((avail.y - 80.0) / b.height().max(1.0)))
+        .clamp(0.2, 1.5);
+        self.camera.zoom = zoom;
+        self.camera.pan = egui::vec2(40.0, 40.0) - b.min.to_vec2() * zoom;
     }
 
     /// Recompile the engine after a change that doesn't alter the graph's *shape* (e.g. a param
@@ -731,6 +782,18 @@ impl eframe::App for OctansApp {
         if let Some(sel) = self.selected {
             if ctx.input(|i| i.key_pressed(egui::Key::Delete)) && !ctx.wants_keyboard_input() {
                 self.delete_node(sel);
+            }
+        }
+
+        // Duplicate (Ctrl+D) and fit-view (F).
+        if !ctx.wants_keyboard_input() {
+            if let Some(sel) = self.selected {
+                if ctx.input(|i| i.modifiers.command && i.key_pressed(egui::Key::D)) {
+                    self.duplicate_node(sel);
+                }
+            }
+            if ctx.input(|i| i.key_pressed(egui::Key::F) && i.modifiers.is_none()) {
+                self.fit_view();
             }
         }
 

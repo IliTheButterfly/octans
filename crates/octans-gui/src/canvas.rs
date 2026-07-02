@@ -47,6 +47,7 @@ impl OctansApp {
         let (resp, painter) =
             ui.allocate_painter(ui.available_size(), egui::Sense::click_and_drag());
         let origin = resp.rect.min;
+        self.canvas_size = resp.rect.size();
 
         // Pan with a background drag.
         if resp.dragged() {
@@ -197,7 +198,7 @@ impl OctansApp {
             for (j, p) in vn.inputs.iter().enumerate() {
                 let wy = wr.top() + TITLE_H + (j as f32 + 0.5) * PIN_ROW;
                 let pin = cam.to_screen(pos2(wr.left(), wy), origin);
-                painter.circle_filled(pin, 3.5 * zoom, Color32::from_gray(180));
+                painter.circle_filled(pin, 3.5 * zoom, type_color(&p.ty));
                 painter.text(
                     cam.to_screen(pos2(wr.left() + 10.0, wy), origin),
                     Align2::LEFT_CENTER,
@@ -209,7 +210,7 @@ impl OctansApp {
             for (j, p) in vn.outputs.iter().enumerate() {
                 let wy = wr.top() + TITLE_H + (j as f32 + 0.5) * PIN_ROW;
                 let pin = cam.to_screen(pos2(wr.right(), wy), origin);
-                painter.circle_filled(pin, 3.5 * zoom, Color32::from_rgb(150, 200, 150));
+                painter.circle_filled(pin, 3.5 * zoom, type_color(&p.ty));
                 painter.text(
                     cam.to_screen(pos2(wr.right() - 10.0, wy), origin),
                     Align2::RIGHT_CENTER,
@@ -415,4 +416,14 @@ impl OctansApp {
 /// Last `.`-segment of a node-type id (`octans.std.threshold` → `threshold`).
 fn short(label: &str) -> &str {
     label.rsplit('.').next().unwrap_or(label)
+}
+
+/// A stable per-type color (Blender-style socket colors): hash the type label into a hue.
+fn type_color(ty: &str) -> Color32 {
+    let mut h: u32 = 2166136261;
+    for b in ty.bytes() {
+        h = (h ^ b as u32).wrapping_mul(16777619);
+    }
+    let hue = (h % 360) as f32 / 360.0;
+    Color32::from(egui::ecolor::Hsva::new(hue, 0.55, 0.85, 1.0))
 }

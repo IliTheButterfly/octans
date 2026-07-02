@@ -23,14 +23,16 @@ pub enum SceneKind {
     Diagnostics,
     Robustness,
     Strategy,
+    Playground,
 }
 
 impl SceneKind {
-    pub const ALL: [SceneKind; 4] = [
+    pub const ALL: [SceneKind; 5] = [
         SceneKind::Tracker,
         SceneKind::Diagnostics,
         SceneKind::Robustness,
         SceneKind::Strategy,
+        SceneKind::Playground,
     ];
 
     pub fn label(self) -> &'static str {
@@ -39,6 +41,7 @@ impl SceneKind {
             SceneKind::Diagnostics => "diagnostics",
             SceneKind::Robustness => "robustness",
             SceneKind::Strategy => "strategy",
+            SceneKind::Playground => "playground",
         }
     }
     pub fn build(self) -> Scene {
@@ -56,6 +59,10 @@ impl SceneKind {
                 (g, e, vec![])
             }
             SceneKind::Strategy => strategy_scene(),
+            SceneKind::Playground => {
+                let (g, e) = playground();
+                (g, e, vec![])
+            }
         };
         Scene {
             graph,
@@ -204,6 +211,65 @@ pub fn strategy_scene() -> (Graph, Mira, Vec<(NodeId, StrategyHandle)>) {
 
     let engine = Mira::compile(&g).expect("strategy scene compiles");
     (g, engine, vec![(s, handle)])
+}
+
+/// A tour of the math/logic library: `Time → ×0.15 → sin → MapRange[60..200] → byte` animates a
+/// camera's threshold, so the blob count pulses over time (watch it in the log + sparklines).
+pub fn playground() -> (Graph, Mira) {
+    let mut reg = Registry::new();
+    register_primitives(&mut reg);
+    register_node_types(&mut reg);
+    let mut g = Graph::new(reg);
+
+    let cam = g.add(SyntheticCamera {
+        w: 64,
+        h: 64,
+        blobs: vec![(20, 20, 6), (44, 40, 5), (32, 52, 4)],
+    });
+
+    // sin(time × 0.15) remapped from [-1, 1] to a byte threshold range [60, 200]
+    let t = g.add(Time);
+    let freq = g.add(FloatValue { value: 0.15 });
+    let scaled = g.add(Math {
+        op: "multiply".into(),
+    });
+    let sin = g.add(Math { op: "sin".into() });
+    let mr = g.add(MapRange { clamp: true });
+    let (neg1, pos1) = (
+        g.add(FloatValue { value: -1.0 }),
+        g.add(FloatValue { value: 1.0 }),
+    );
+    let (lo, hi) = (
+        g.add(FloatValue { value: 60.0 }),
+        g.add(FloatValue { value: 200.0 }),
+    );
+    let to_byte = g.add(FloatToByte);
+    g.connect(t, "value", scaled, "a").unwrap();
+    g.connect(freq, "value", scaled, "b").unwrap();
+    g.connect(scaled, "value", sin, "a").unwrap();
+    g.connect(sin, "value", mr, "value").unwrap();
+    g.connect(neg1, "value", mr, "from_min").unwrap();
+    g.connect(pos1, "value", mr, "from_max").unwrap();
+    g.connect(lo, "value", mr, "to_min").unwrap();
+    g.connect(hi, "value", mr, "to_max").unwrap();
+    g.connect(mr, "value", to_byte, "value").unwrap();
+
+    // the animated threshold drives detection; the count is logged each tick
+    let thr = g.add(Threshold);
+    let blobs = g.add(BlobCount);
+    let report = g.add(
+        LogFmt::info("playground", "thr {{thr}} → {{count}} blobs")
+            .arg::<u8>("thr")
+            .arg::<u32>("count"),
+    );
+    g.connect(cam, "frame", thr, "image").unwrap();
+    g.connect(to_byte, "value", thr, "thr").unwrap();
+    g.connect(thr, "mask", blobs, "mask").unwrap();
+    g.connect(to_byte, "value", report, "thr").unwrap();
+    g.connect(blobs, "count", report, "count").unwrap();
+
+    let engine = Mira::compile(&g).expect("playground scene compiles");
+    (g, engine)
 }
 
 // --- tiny demo nodes for the robustness scene ---
