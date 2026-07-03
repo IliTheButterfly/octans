@@ -1303,6 +1303,84 @@ impl OctansApp {
                 StrokeKind::Inside,
             );
         }
+
+        // Minimap overlay (bottom-right): a scaled overview + the viewport rect; click to recenter.
+        self.minimap(ui, &painter, resp.rect, origin);
+    }
+
+    /// Draw a small overview of the whole graph in the canvas's bottom-right corner. Clicking (or
+    /// dragging) inside recenters the camera on that world point.
+    fn minimap(
+        &mut self,
+        ui: &mut egui::Ui,
+        painter: &egui::Painter,
+        area: egui::Rect,
+        origin: Pos2,
+    ) {
+        // graph bounds in world space
+        let mut bounds: Option<egui::Rect> = None;
+        for vn in &self.view.nodes {
+            if vn.dead {
+                continue;
+            }
+            let r = self.layout.rects[vn.id.0];
+            bounds = Some(bounds.map_or(r, |b| b.union(r)));
+        }
+        let Some(b) = bounds else { return };
+        let b = b.expand(40.0);
+        let size = egui::vec2(190.0, 130.0);
+        let map_rect =
+            egui::Rect::from_min_size(area.right_bottom() - size - egui::vec2(10.0, 10.0), size);
+        // fit world bounds into the map
+        let s =
+            (map_rect.width() / b.width().max(1.0)).min(map_rect.height() / b.height().max(1.0));
+        let to_map = |w: Pos2| map_rect.min + ((w - b.min) * s) + egui::vec2(4.0, 4.0);
+
+        painter.rect_filled(
+            map_rect,
+            CornerRadius::same(4),
+            Color32::from_rgba_unmultiplied(16, 18, 22, 220),
+        );
+        painter.rect_stroke(
+            map_rect,
+            CornerRadius::same(4),
+            Stroke::new(1.0, Color32::from_gray(70)),
+            StrokeKind::Inside,
+        );
+        for vn in &self.view.nodes {
+            if vn.dead {
+                continue;
+            }
+            let r = self.layout.rects[vn.id.0];
+            let mr = egui::Rect::from_min_max(to_map(r.min), to_map(r.max));
+            let cat = vn.label.split('.').nth(1).unwrap_or("misc");
+            painter.rect_filled(mr, CornerRadius::same(1), category_color(cat));
+        }
+        // current viewport as a rectangle in world space → map
+        let vw_min = ((area.min - origin - self.camera.pan) / self.camera.zoom).to_pos2();
+        let vw_max = ((area.max - origin - self.camera.pan) / self.camera.zoom).to_pos2();
+        let vp = egui::Rect::from_min_max(to_map(vw_min), to_map(vw_max)).intersect(map_rect);
+        painter.rect_stroke(
+            vp,
+            CornerRadius::same(2),
+            Stroke::new(1.0, crate::theme::ACCENT),
+            StrokeKind::Inside,
+        );
+        // click/drag → recenter
+        let resp = ui.interact(
+            map_rect,
+            egui::Id::new("minimap"),
+            egui::Sense::click_and_drag(),
+        );
+        if let Some(p) = resp.interact_pointer_pos() {
+            if resp.clicked() || resp.dragged() {
+                // map point → world
+                let world = b.min + (p - map_rect.min - egui::vec2(4.0, 4.0)) / s;
+                // center the viewport on `world`
+                let center_screen = area.center();
+                self.camera.pan = (center_screen - origin) - world.to_vec2() * self.camera.zoom;
+            }
+        }
     }
 }
 

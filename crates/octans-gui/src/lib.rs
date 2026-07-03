@@ -1135,6 +1135,8 @@ impl OctansApp {
                     ("Ctrl+F find", "select every node whose name/label matches, and frame them"),
                     ("🔧 label + color", "rename a node and give it a color tag (Blender node colors)"),
                     ("🧹 tidy", "re-run auto-layout and fit the view"),
+                    ("minimap (bottom-right)", "overview of the whole graph + viewport rect; click/drag to pan there"),
+                    ("🔁 loop count socket", "the loop's `count` is a wired input — drive iterations from upstream, or type it on the node"),
                     ("status bar", "node/wire/selection counts, zoom, tick latency, fault/skip tallies, ready/error state"),
                     ("🔧 properties", "EVERYTHING is editable: schema widgets (lists get ➕/✕/↑), loop iterations, branch add/remove/swap, gather/switch type & arity, feedback type + initial, LogFmt fields"),
                     ("group frames", "instantiated templates draw a labeled frame; 'peek inside' previews a template's body"),

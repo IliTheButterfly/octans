@@ -288,3 +288,25 @@ fn body_spec_defaults_apply_in_instances_and_loops() {
         Some(&35.0)
     );
 }
+
+#[test]
+fn loop_count_is_a_wired_input_overriding_the_field() {
+    // fib body (a,b)→(a+b,a); count field 3 gives s=5, but the `count` socket overrides it.
+    let tpl = GroupTemplate::from_spec("fib", fib_spec(), factories(), &types()).unwrap();
+    let mut reg = Registry::new();
+    register_primitives(&mut reg);
+    let mut g = Graph::new(reg);
+    let one_a = g.add(FloatValue { value: 1.0 });
+    let one_b = g.add(FloatValue { value: 1.0 });
+    let lp = g.add(Loop::group(3, &tpl));
+    // wire the two loop-through inputs (names a/b per fib_spec)
+    g.connect(one_a, "value", lp, "a").unwrap();
+    g.connect(one_b, "value", lp, "b").unwrap();
+    // override the count socket to 4: (1,1)→(2,1)→(3,2)→(5,3)→(8,5) ⇒ s=8
+    g.set_input_default(lp, "count", Value::new(4u32)).unwrap();
+
+    let mut e = Mira::compile(&g).unwrap();
+    let t = e.run_tick(&g);
+    let s = *t.output(lp, "s").unwrap().downcast_ref::<f64>().unwrap();
+    assert_eq!(s, 8.0, "wired count=4 overrides the field count=3");
+}

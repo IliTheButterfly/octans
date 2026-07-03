@@ -154,11 +154,20 @@ impl Node for Loop {
         "octans.core.loop"
     }
     fn inputs(&self) -> Vec<PortSpec> {
-        self.body
-            .inputs
-            .iter()
-            .map(|b| PortSpec::new(b.name, b.ty.clone()))
-            .collect()
+        // A `count` input (default = the construction count) lets the iteration count be wired
+        // from upstream (Blender's Repeat Zone iterations socket). Unconnected → the default.
+        let mut v = vec![PortSpec::with_default(
+            "count",
+            u32::type_spec(),
+            Value::new(self.count as u32),
+        )];
+        v.extend(
+            self.body
+                .inputs
+                .iter()
+                .map(|b| PortSpec::new(b.name, b.ty.clone())),
+        );
+        v
     }
     fn outputs(&self) -> Vec<PortSpec> {
         self.body
@@ -185,7 +194,14 @@ impl Node for Loop {
             .map(|&i| inputs.value(self.body.inputs[i].name).clone())
             .collect();
 
-        for iter in 0..self.count {
+        // Iteration count: the wired/overridden `count` input if present, else the field.
+        let count = inputs
+            .get_value("count")
+            .and_then(|v| v.downcast_ref::<u32>())
+            .map(|c| *c as usize)
+            .unwrap_or(self.count);
+
+        for iter in 0..count {
             let mut injected: HashMap<(usize, &'static str), Value> = HashMap::new();
             for (k, &i) in self.in_sorted.iter().enumerate() {
                 let b = &self.body.inputs[i];

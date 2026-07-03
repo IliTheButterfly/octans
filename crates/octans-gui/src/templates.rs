@@ -804,7 +804,16 @@ mod tests {
         assert!(app.edit_error.is_none(), "{:?}", app.edit_error);
         let lp = octans_core::NodeId(app.graph.node_count() - 1);
         assert_eq!(app.graph.node(lp).unwrap().node_type(), "octans.core.loop");
-        let in_name = app.graph.node(lp).unwrap().inputs()[0].name;
+        // inputs()[0] is now the "count" socket; the loop-through boundary is the next one.
+        let in_name = app
+            .graph
+            .node(lp)
+            .unwrap()
+            .inputs()
+            .into_iter()
+            .find(|p| p.name != "count")
+            .unwrap()
+            .name;
         let out_name = app.graph.node(lp).unwrap().outputs()[0].name;
         let cam = octans_core::NodeId(0); // the diagnostics scene's camera
         assert!(app.try_connect(cam, "frame", lp, in_name));
