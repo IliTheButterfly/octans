@@ -187,6 +187,113 @@ impl OctansApp {
         }
     }
 
+    /// Snap a world position to the layout grid (Blender's Ctrl-snap). 20-unit grid.
+    pub(crate) fn snap_pos(p: eframe::egui::Pos2) -> eframe::egui::Pos2 {
+        const GRID: f32 = 20.0;
+        eframe::egui::pos2((p.x / GRID).round() * GRID, (p.y / GRID).round() * GRID)
+    }
+
+    /// Move each selected node's current position via a Compound of MoveNode (one undo). `f`
+    /// maps a node's current top-left to its target.
+    fn move_selected_with(
+        &mut self,
+        f: impl Fn(&Self, usize, eframe::egui::Pos2) -> eframe::egui::Pos2,
+    ) {
+        let ids = self.selection_ids();
+        if ids.len() < 2 {
+            return;
+        }
+        let mut moves = Vec::new();
+        for &id in &ids {
+            let Some(r) = self.layout.rects.get(id) else {
+                continue;
+            };
+            let before = self.manual_pos.get(&id).map(|p| (p.x, p.y));
+            let cur = r.min;
+            let target = f(self, id, cur);
+            if (target - cur).length() > 0.01 {
+                self.manual_pos.insert(id, target);
+                moves.push(crate::history::EditAction::MoveNode {
+                    id,
+                    before,
+                    after: (target.x, target.y),
+                });
+            }
+        }
+        if !moves.is_empty() {
+            self.relayout();
+            match moves.len() {
+                1 => self.push_edit(moves.into_iter().next().unwrap()),
+                _ => self.push_edit(crate::history::EditAction::Compound(moves)),
+            }
+        }
+    }
+
+    /// Align the selection to a shared edge/axis. `axis`: "left"/"right"/"top"/"bottom"/"cx"/"cy".
+    pub(crate) fn align_selected(&mut self, axis: &str) {
+        let ids = self.selection_ids();
+        let rects: Vec<eframe::egui::Rect> = ids
+            .iter()
+            .filter_map(|&i| self.layout.rects.get(i).copied())
+            .collect();
+        if rects.len() < 2 {
+            return;
+        }
+        let target = match axis {
+            "left" => rects.iter().map(|r| r.min.x).fold(f32::MAX, f32::min),
+            "right" => rects.iter().map(|r| r.max.x).fold(f32::MIN, f32::max),
+            "top" => rects.iter().map(|r| r.min.y).fold(f32::MAX, f32::min),
+            "bottom" => rects.iter().map(|r| r.max.y).fold(f32::MIN, f32::max),
+            _ => 0.0,
+        };
+        let axis = axis.to_string();
+        self.move_selected_with(move |app, id, cur| {
+            let sz = app.layout.rects[id].size();
+            match axis.as_str() {
+                "left" => eframe::egui::pos2(target, cur.y),
+                "right" => eframe::egui::pos2(target - sz.x, cur.y),
+                "top" => eframe::egui::pos2(cur.x, target),
+                "bottom" => eframe::egui::pos2(cur.x, target - sz.y),
+                _ => cur,
+            }
+        });
+    }
+
+    /// Evenly distribute the selection along an axis ("x" or "y") between its extremes.
+    pub(crate) fn distribute_selected(&mut self, axis_x: bool) {
+        let mut ids = self.selection_ids();
+        if ids.len() < 3 {
+            return;
+        }
+        ids.sort_by(|&a, &b| {
+            let (ra, rb) = (self.layout.rects[a], self.layout.rects[b]);
+            let (ka, kb) = if axis_x {
+                (ra.min.x, rb.min.x)
+            } else {
+                (ra.min.y, rb.min.y)
+            };
+            ka.partial_cmp(&kb).unwrap_or(std::cmp::Ordering::Equal)
+        });
+        let first = self.layout.rects[*ids.first().unwrap()].min;
+        let last = self.layout.rects[*ids.last().unwrap()].min;
+        let n = ids.len() as f32 - 1.0;
+        let step = if axis_x {
+            (last.x - first.x) / n
+        } else {
+            (last.y - first.y) / n
+        };
+        let order: std::collections::HashMap<usize, usize> =
+            ids.iter().enumerate().map(|(i, &id)| (id, i)).collect();
+        self.move_selected_with(move |_app, id, cur| {
+            let i = order[&id] as f32;
+            if axis_x {
+                eframe::egui::pos2(first.x + step * i, cur.y)
+            } else {
+                eframe::egui::pos2(cur.x, first.y + step * i)
+            }
+        });
+    }
+
     /// Frame the current selection into a labeled box (Ctrl+J). Frames are annotation-only.
     pub(crate) fn frame_selected(&mut self) {
         let ids = self.selection_ids();
@@ -267,5 +374,56 @@ mod tests {
         app.frame_selected();
         assert_eq!(app.group_frames.len(), n + 1);
         assert_eq!(app.group_frames.last().unwrap().1.len(), 2);
+    }
+}
+
+#[cfg(test)]
+mod align_tests {
+    use crate::scene::SceneKind;
+    use crate::OctansApp;
+    use eframe::egui::pos2;
+
+    #[test]
+    fn align_left_shares_x_and_undoes() {
+        let mut app = OctansApp::from_scene(SceneKind::Diagnostics);
+        app.manual_pos.insert(0, pos2(10.0, 0.0));
+        app.manual_pos.insert(1, pos2(50.0, 40.0));
+        app.manual_pos.insert(2, pos2(90.0, 80.0));
+        app.relayout();
+        app.sel_set.insert(0);
+        app.sel_set.insert(1);
+        app.sel_set.insert(2);
+        app.align_selected("left");
+        let x = |i: usize| app.layout.rects[i].min.x;
+        assert!(
+            (x(0) - x(1)).abs() < 0.01 && (x(1) - x(2)).abs() < 0.01,
+            "shared left edge"
+        );
+        app.undo();
+        assert!(
+            (app.layout.rects[1].min.x - 50.0).abs() < 0.01,
+            "align undone in one step"
+        );
+    }
+
+    #[test]
+    fn distribute_even_spacing() {
+        let mut app = OctansApp::from_scene(SceneKind::Diagnostics);
+        app.manual_pos.insert(0, pos2(0.0, 0.0));
+        app.manual_pos.insert(1, pos2(30.0, 0.0)); // uneven
+        app.manual_pos.insert(2, pos2(300.0, 0.0));
+        app.relayout();
+        app.sel_set.insert(0);
+        app.sel_set.insert(1);
+        app.sel_set.insert(2);
+        app.distribute_selected(true);
+        let x = |i: usize| app.layout.rects[i].min.x;
+        let (g1, g2) = (x(1) - x(0), x(2) - x(1));
+        assert!((g1 - g2).abs() < 0.5, "even horizontal gaps: {g1} vs {g2}");
+    }
+
+    #[test]
+    fn snap_pos_rounds_to_grid() {
+        assert_eq!(OctansApp::snap_pos(pos2(23.0, 57.0)), pos2(20.0, 60.0));
     }
 }

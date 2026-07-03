@@ -216,9 +216,57 @@ impl OctansApp {
             self.body_node_properties(ui);
             return;
         }
+        // Multi-selection: align / distribute tools (Blender's node-align).
+        if self.sel_set.len() >= 2 {
+            ui.heading(format!("{} nodes selected", self.sel_set.len()));
+            ui.label(egui::RichText::new("align").small().strong());
+            let mut align: Option<&str> = None;
+            ui.horizontal(|ui| {
+                if ui.button("⬅").on_hover_text("align left").clicked() {
+                    align = Some("left");
+                }
+                if ui.button("➡").on_hover_text("align right").clicked() {
+                    align = Some("right");
+                }
+                if ui.button("⬆").on_hover_text("align top").clicked() {
+                    align = Some("top");
+                }
+                if ui.button("⬇").on_hover_text("align bottom").clicked() {
+                    align = Some("bottom");
+                }
+            });
+            let mut dist: Option<bool> = None;
+            ui.horizontal(|ui| {
+                ui.label("distribute");
+                if ui
+                    .button("↔")
+                    .on_hover_text("space evenly horizontally")
+                    .clicked()
+                {
+                    dist = Some(true);
+                }
+                if ui
+                    .button("↕")
+                    .on_hover_text("space evenly vertically")
+                    .clicked()
+                {
+                    dist = Some(false);
+                }
+            });
+            if let Some(a) = align {
+                self.align_selected(a);
+            }
+            if let Some(x) = dist {
+                self.distribute_selected(x);
+            }
+            ui.separator();
+            ui.small("(select a single node to edit its properties)");
+        }
         let Some(sel) = self.selected else {
-            ui.weak("nothing selected");
-            ui.small("click a node on the canvas — its properties appear here");
+            if self.sel_set.len() < 2 {
+                ui.weak("nothing selected");
+                ui.small("click a node on the canvas — its properties appear here");
+            }
             return;
         };
         // Read the node's identity/ports/config, then drop the borrow so the window closure can

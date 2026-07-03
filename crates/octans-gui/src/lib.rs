@@ -326,6 +326,8 @@ pub struct OctansApp {
     pub(crate) node_collapsed: HashSet<usize>,
     /// Nodes whose last-tick output is previewed inline on the canvas (Blender's node preview), by id.
     pub(crate) previewed: HashSet<usize>,
+    /// The in-progress Ctrl+RMB knife stroke (screen points); severs every wire it crosses.
+    pub(crate) cut_stroke: Vec<egui::Pos2>,
 }
 
 /// A drag in progress: the grabbed node id + every moving member with its pre-drag position.
@@ -438,6 +440,7 @@ impl OctansApp {
             frame_counter: 0,
             node_collapsed: HashSet::new(),
             previewed: HashSet::new(),
+            cut_stroke: Vec::new(),
         }
     }
 
@@ -1079,6 +1082,9 @@ impl OctansApp {
                     ("Shift+A / right-click canvas", "add menu: category submenus (Blender-style), type to search"),
                     ("drag a wire into empty space", "link-drag search: opens a type-filtered add menu and auto-wires the new node (works from an output OR an input)"),
                     ("Shift+drag on empty canvas", "box-select nodes"),
+                    ("Ctrl+right-drag", "knife: cut every wire the stroke crosses"),
+                    ("Ctrl+drag a node", "snap its position to the grid"),
+                    ("align tools (🔧, 2+ selected)", "align left/right/top/bottom · distribute evenly"),
                     ("F make-links", "connect the selected nodes left→right by matching type"),
                     ("Ctrl+C / Ctrl+V", "copy / paste the selected subgraph (keeps internal wiring) at the cursor"),
                     ("Shift+D", "duplicate the selection (internal wiring preserved)"),

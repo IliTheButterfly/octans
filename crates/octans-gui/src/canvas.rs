@@ -98,6 +98,21 @@ impl OctansApp {
         } else {
             None
         };
+        // Knife: Ctrl + right-mouse drag accumulates a stroke that cuts every wire it crosses
+        // (resolved at the end of the frame, once pin positions are known).
+        let ctrl = ui.input(|i| i.modifiers.command);
+        let rmb_down = ui.input(|i| i.pointer.secondary_down());
+        if ctrl && rmb_down {
+            if let Some(p) = resp
+                .hover_pos()
+                .or_else(|| ui.input(|i| i.pointer.hover_pos()))
+            {
+                if self.cut_stroke.last() != Some(&p) {
+                    self.cut_stroke.push(p);
+                }
+            }
+        }
+        let resolve_cut = !self.cut_stroke.is_empty() && !rmb_down;
         // Zoom on scroll, centered on the cursor.
         let scroll = ui.input(|i| i.smooth_scroll_delta.y);
         if scroll != 0.0 {
@@ -113,7 +128,9 @@ impl OctansApp {
         // Shift+A (Blender's add menu) over the canvas, or right-click empty space: open the
         // searchable add-menu at the cursor; the node lands where you clicked.
         let shift_a = ui.input(|i| i.modifiers.shift && i.key_pressed(egui::Key::A));
-        if (resp.secondary_clicked() || (resp.hovered() && shift_a)) && self.expanded.is_none() {
+        if ((resp.secondary_clicked() && !ctrl) || (resp.hovered() && shift_a))
+            && self.expanded.is_none()
+        {
             if let Some(ptr) = resp
                 .hover_pos()
                 .or_else(|| ui.input(|i| i.pointer.hover_pos()))
@@ -1025,11 +1042,15 @@ impl OctansApp {
             self.drag_start = Some((id.0, before));
         }
         if let Some((_, d)) = drag {
+            let snap = ui.input(|i| i.modifiers.command); // Ctrl-drag snaps to grid (Blender)
             if let Some((_, members)) = self.drag_start.clone() {
                 for (m, _) in members {
                     if let Some(r) = self.layout.rects.get(m) {
                         let size = r.size();
-                        let pos = r.min + d / zoom;
+                        let mut pos = r.min + d / zoom;
+                        if snap {
+                            pos = Self::snap_pos(pos);
+                        }
                         self.manual_pos.insert(m, pos);
                         self.layout.rects[m] = egui::Rect::from_min_size(pos, size);
                     }
@@ -1196,6 +1217,38 @@ impl OctansApp {
         }
         if let Some((tnode, tport)) = disconnect {
             self.disconnect_edit(tnode, &tport);
+        }
+
+        // Knife stroke: draw it, and on release sever every wire whose pin-to-pin segment it
+        // crosses (approximating beziers by the straight segment — same as Blender's cut).
+        if self.cut_stroke.len() >= 2 {
+            painter.add(egui::Shape::line(
+                self.cut_stroke.clone(),
+                Stroke::new(1.5, Color32::from_rgb(230, 90, 90)),
+            ));
+        }
+        if resolve_cut {
+            let stroke = std::mem::take(&mut self.cut_stroke);
+            let mut cuts: Vec<(NodeId, String)> = Vec::new();
+            for e in &self.view.edges {
+                let (Some(&a), Some(&b)) = (
+                    out_pin.get(&(e.from.0, e.from_port.clone())),
+                    in_pin.get(&(e.to.0, e.to_port.clone())),
+                ) else {
+                    continue;
+                };
+                let crossed = stroke
+                    .windows(2)
+                    .any(|w| segments_intersect(w[0], w[1], a, b));
+                if crossed {
+                    cuts.push((e.to, e.to_port.clone()));
+                }
+            }
+            cuts.sort_by(|a, b| (a.0 .0, &a.1).cmp(&(b.0 .0, &b.1)));
+            cuts.dedup();
+            for (to, tp) in cuts {
+                self.disconnect_edit(to, &tp);
+            }
         }
 
         // Box-select rectangle on top of everything.
@@ -1368,6 +1421,17 @@ impl OctansApp {
             self.pending_wire = None;
         }
     }
+}
+
+/// Do segments p1p2 and p3p4 intersect? (orientation test — for the knife-cut crossing check.)
+fn segments_intersect(p1: Pos2, p2: Pos2, p3: Pos2, p4: Pos2) -> bool {
+    let d = |a: Pos2, b: Pos2, c: Pos2| (b.x - a.x) * (c.y - a.y) - (b.y - a.y) * (c.x - a.x);
+    let d1 = d(p3, p4, p1);
+    let d2 = d(p3, p4, p2);
+    let d3 = d(p1, p2, p3);
+    let d4 = d(p1, p2, p4);
+    ((d1 > 0.0 && d2 < 0.0) || (d1 < 0.0 && d2 > 0.0))
+        && ((d3 > 0.0 && d4 < 0.0) || (d3 < 0.0 && d4 > 0.0))
 }
 
 /// Where the "template missing" note goes inside an otherwise-empty container.
