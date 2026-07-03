@@ -247,6 +247,14 @@ impl OctansApp {
         self.rebuild_after_edit();
     }
 
+    /// The boundary contract of the body currently being edited (its loop/group in & out ports),
+    /// or `None` at the top level. The canvas draws these as interface markers on the ports.
+    pub(crate) fn current_boundaries(&self) -> Option<(Vec<BoundarySpec>, Vec<BoundarySpec>)> {
+        self.edit_stack
+            .last()
+            .map(|l| (l.orig_inputs.clone(), l.orig_outputs.clone()))
+    }
+
     /// Pop back to a given stack depth (breadcrumb click). `depth` is the number of levels that
     /// should remain on the stack afterward.
     pub(crate) fn pop_to(&mut self, depth: usize) {
