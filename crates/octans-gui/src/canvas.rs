@@ -7,6 +7,20 @@ use eframe::egui::{self, pos2, Align2, Color32, CornerRadius, FontId, Pos2, Stro
 use octans_core::NodeId;
 use std::collections::{HashMap, HashSet};
 
+/// The selector value that picks branch `i` of a composite, for the tab label. Integer branch
+/// switches show the index; boolean switches show false/true; loops/maps/strategies have no
+/// selector value (return `None`, so the tab shows just the branch name).
+pub(crate) fn branch_select_label(kind: &str, i: usize, n: usize) -> Option<String> {
+    match kind {
+        "branch_switch" => Some(i.to_string()),
+        "bool_switch" => Some(if i == 0 { "false" } else { "true" }.to_string()),
+        _ => {
+            let _ = n;
+            None
+        }
+    }
+}
+
 fn node_fill(id: NodeId, last: &Option<TickSnapshot>) -> Color32 {
     if let Some(t) = last {
         if t.faulted.contains(&id) {
@@ -357,6 +371,9 @@ impl OctansApp {
         // Clickable body-node rects inside containers — interacted AFTER the node loop so they
         // win the pointer over the parent container node (egui: later interact wins overlap).
         let mut body_hits: Vec<(usize, usize, usize, egui::Rect, String, String)> = Vec::new();
+        // Clickable branch/loop tab rects `(node, tab idx, screen rect)` — hit-tested in the
+        // container's click handler, since the container's own box interact sits on top of them.
+        let mut tab_hits: Vec<(usize, usize, egui::Rect)> = Vec::new();
         let mut drag: Option<(NodeId, egui::Vec2)> = None;
         let mut drag_started: Option<NodeId> = None;
         let mut drag_stopped: Option<NodeId> = None;
@@ -481,10 +498,16 @@ impl OctansApp {
                 painter.rect_filled(strip, CornerRadius::same(0), Color32::from_gray(38));
                 let mut tx = cam.to_screen(pos2(wr.left() + 6.0, wr.top() + TITLE_H + 2.0), origin);
                 for (i, name) in cd.branches.iter().enumerate() {
+                    // Tab reads "<select value>: <name>" — the selector value that picks this
+                    // case. Boolean switches label 0/1 as false/true; loops/maps have no selector.
+                    let base = match branch_select_label(&cd.kind, i, cd.branches.len()) {
+                        Some(sel) => format!("{sel}: {name}"),
+                        None => name.clone(),
+                    };
                     let label = if live == Some(i) {
-                        format!("● {name}")
+                        format!("● {base}")
                     } else {
-                        name.clone()
+                        base
                     };
                     let color = if cd.tab == i {
                         Color32::from_gray(235)
@@ -502,17 +525,7 @@ impl OctansApp {
                         galley,
                         color,
                     );
-                    let tresp = ui.interact(
-                        trect,
-                        egui::Id::new(("branch-tab", vn.id.0, i)),
-                        egui::Sense::click(),
-                    );
-                    if tresp.clicked() {
-                        tab_click = Some((vn.id.0, i));
-                    }
-                    if live == Some(i) {
-                        tresp.on_hover_text("this branch ran last tick");
-                    }
+                    tab_hits.push((vn.id.0, i, trect));
                     tx.x = trect.right() + 4.0;
                 }
                 if cd.kind == "loop" {
@@ -977,11 +990,17 @@ impl OctansApp {
             }
             if resp.clicked() {
                 clicked = Some(vn.id);
-                // A click landing on a body node inside a container selects that inner node
-                // instead of the container (hit-tested here so the container keeps ONE interact
-                // and stays draggable from anywhere in its box).
+                // A click landing on a branch tab switches branches; one on a body node inside a
+                // container selects that inner node. Both are hit-tested here (rather than via
+                // their own interacts) so the container keeps ONE interact and stays draggable
+                // from anywhere in its box — its box interact otherwise sits on top of them.
                 if let Some(p) = resp.interact_pointer_pos() {
-                    if let Some((cid, tab, i, ..)) =
+                    if let Some((cid, ti, _)) = tab_hits
+                        .iter()
+                        .find(|(cid, _, tr)| *cid == vn.id.0 && tr.contains(p))
+                    {
+                        tab_click = Some((*cid, *ti));
+                    } else if let Some((cid, tab, i, ..)) =
                         body_hits.iter().find(|(_, _, _, br, ..)| br.contains(p))
                     {
                         body_click = Some((*cid, *tab, *i));
@@ -1096,9 +1115,9 @@ impl OctansApp {
         // Apply selection after the loop. Shift-click toggles membership in the multi-selection
         // (for capture-as-template); a plain click single-selects (inspector) and resets the set.
         if let Some(id) = clicked {
-            // Skip container selection when the click actually landed on an inner body node
-            // (handled below) — otherwise select/toggle as usual.
-            if body_click.is_none() {
+            // Skip container selection when the click actually landed on an inner body node or a
+            // branch tab (handled separately) — otherwise select/toggle as usual.
+            if body_click.is_none() && tab_click.is_none() {
                 self.iface_selected = false;
                 self.body_sel = None;
                 self.body_param_edit = None;
