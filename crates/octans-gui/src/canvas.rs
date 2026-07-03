@@ -943,6 +943,16 @@ impl OctansApp {
             }
             if resp.clicked() {
                 clicked = Some(vn.id);
+                // A click landing on a body node inside a container selects that inner node
+                // instead of the container (hit-tested here so the container keeps ONE interact
+                // and stays draggable from anywhere in its box).
+                if let Some(p) = resp.interact_pointer_pos() {
+                    if let Some((cid, tab, i, ..)) =
+                        body_hits.iter().find(|(_, _, _, br, ..)| br.contains(p))
+                    {
+                        body_click = Some((*cid, *tab, *i));
+                    }
+                }
             }
             if resp.hovered() {
                 let last = &self.last_tick;
@@ -1017,17 +1027,15 @@ impl OctansApp {
             }
         }
 
-        // Body-node clicks inside containers — registered here (after the node loop) so they win
-        // the pointer over the parent container node and actually select the inner node to edit.
-        for (cid, tab, i, br, label, branch) in &body_hits {
+        // Body-node hover tooltips only (Sense::hover, so the press is NOT captured — the parent
+        // container keeps its drag). The click that selects an inner node is hit-tested against
+        // these rects in the parent's click handler above.
+        for (cid, _tab, i, br, label, branch) in &body_hits {
             let bresp = ui.interact(
                 *br,
-                egui::Id::new(("body-node", *cid, *i)),
-                egui::Sense::click(),
+                egui::Id::new(("body-node-hover", cid, i)),
+                egui::Sense::hover(),
             );
-            if bresp.clicked() {
-                body_click = Some((*cid, *tab, *i));
-            }
             if bresp.hovered() {
                 bresp.on_hover_text(format!("{label} — click to edit (template `{branch}`)"));
             }
@@ -1054,25 +1062,30 @@ impl OctansApp {
         // Apply selection after the loop. Shift-click toggles membership in the multi-selection
         // (for capture-as-template); a plain click single-selects (inspector) and resets the set.
         if let Some(id) = clicked {
-            self.body_sel = None;
-            self.body_param_edit = None;
-            if ui.input(|i| i.modifiers.shift) {
-                if !self.sel_set.remove(&id.0) {
-                    self.sel_set.insert(id.0);
-                }
-            } else {
-                self.sel_set.clear();
-                self.selected = if self.selected == Some(id) {
-                    None
+            // Skip container selection when the click actually landed on an inner body node
+            // (handled below) — otherwise select/toggle as usual.
+            if body_click.is_none() {
+                self.iface_selected = false;
+                self.body_sel = None;
+                self.body_param_edit = None;
+                if ui.input(|i| i.modifiers.shift) {
+                    if !self.sel_set.remove(&id.0) {
+                        self.sel_set.insert(id.0);
+                    }
                 } else {
-                    self.sel_set.insert(id.0);
-                    Some(id)
-                };
+                    self.sel_set.clear();
+                    self.selected = if self.selected == Some(id) {
+                        None
+                    } else {
+                        self.sel_set.insert(id.0);
+                        Some(id)
+                    };
+                }
             }
         }
-        // A click on a node INSIDE a container selects it for template editing (registered after
-        // the parent interact, so it wins).
+        // A click on a node INSIDE a container selects it for template editing.
         if let Some((cid, tab, idx)) = body_click {
+            self.iface_selected = false;
             self.body_sel = Some((cid, tab, idx));
             self.body_param_edit = None;
             self.selected = Some(NodeId(cid));

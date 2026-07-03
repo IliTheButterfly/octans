@@ -1403,12 +1403,14 @@ impl eframe::App for OctansApp {
         // keymap.rs; a runtime keybind editor over the same table is planned).
         self.handle_keys(ctx);
 
-        // While playing, schedule the next repaint at the tick rate — *not* every monitor frame —
-        // so we don't spin the CPU. When stopped/stepping we request nothing and egui idles
-        // (reactive: it only repaints on input).
+        // While playing, repaint CONTINUOUSLY (monitor rate) and let `ticks_to_run` pace the
+        // actual ticks against real frame time via its accumulator. Scheduling one repaint per
+        // tick-period instead (request_repaint_after) made playback lurch — the OS timer is
+        // coarse and each wake ran a single tick, so 10 Hz looked like 10 discrete jolts/sec.
+        // Continuous repaint spreads the ticks smoothly across frames. Stopped/stepping stays
+        // reactive (no repaint requested → egui idles).
         if self.run == RunState::Playing {
-            let period = (1.0 / self.tick_hz).clamp(1.0 / 240.0, 1.0);
-            ctx.request_repaint_after(Duration::from_secs_f32(period));
+            ctx.request_repaint();
         }
     }
 }
