@@ -230,9 +230,16 @@ impl OctansApp {
             // Collapsed plain nodes converge all sockets to the header edges (Blender's H).
             let collapsed = self.node_collapsed.contains(&vn.id.0);
             let mid = r.top() + TITLE_H * 0.5;
+            // Group I/O nodes expose only their outward side (a Group Input's outputs, a Group
+            // Output's inputs); the other side is the engine's injection/read seam, not wireable.
+            let hide_inputs = vn.label == octans_core::GROUP_INPUT_TYPE;
+            let hide_outputs = vn.label == octans_core::GROUP_OUTPUT_TYPE;
             // Collapsed nodes stack sockets in a tight fan near the header (distinct points so
             // wire-drop still resolves to a specific socket), instead of all at one spot.
             for (j, p) in vn.inputs.iter().enumerate() {
+                if hide_inputs {
+                    break;
+                }
                 let wy = if collapsed {
                     mid + (j as f32 - (vn.inputs.len() as f32 - 1.0) * 0.5) * 3.0
                 } else {
@@ -244,6 +251,9 @@ impl OctansApp {
                 );
             }
             for (j, p) in vn.outputs.iter().enumerate() {
+                if hide_outputs {
+                    break;
+                }
                 let wy = if collapsed {
                     mid + (j as f32 - (vn.outputs.len() as f32 - 1.0) * 0.5) * 3.0
                 } else {
@@ -863,8 +873,11 @@ impl OctansApp {
                     }
                 }
             }
+            // Group I/O nodes only draw their outward side (see the pin-map loop).
+            let hide_inputs = vn.label == octans_core::GROUP_INPUT_TYPE;
+            let hide_outputs = vn.label == octans_core::GROUP_OUTPUT_TYPE;
             for (j, p) in vn.inputs.iter().enumerate() {
-                if collapsed {
+                if collapsed || hide_inputs {
                     break;
                 }
                 let wy = wr.top() + self.pins_top(vn.id.0) + (j as f32 + 0.5) * PIN_ROW;
@@ -930,7 +943,7 @@ impl OctansApp {
                 }
             }
             for (j, p) in vn.outputs.iter().enumerate() {
-                if collapsed {
+                if collapsed || hide_outputs {
                     break;
                 }
                 let wy = wr.top() + self.pins_top(vn.id.0) + (j as f32 + 0.5) * PIN_ROW;
@@ -1604,10 +1617,8 @@ impl OctansApp {
             }
         }
 
-        // Interface boxes: when editing a group/loop body, draw the Group Input / Group Output
-        // boxes (Blender-style) — movable, wired to the inner ports they map to, clickable to
-        // edit the interface. Replaces the old pin-glued tag markers.
-        self.draw_interface_boxes(ui, &painter, origin, cam, &in_pin, &out_pin);
+        // A zone's interface is now real Group Input / Group Output nodes in the body graph
+        // (drawn + wired like any node), so there's no separate interface overlay to draw.
 
         // Box-select rectangle on top of everything.
         if let Some(rect) = box_rect {
