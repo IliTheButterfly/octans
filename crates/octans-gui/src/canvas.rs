@@ -58,10 +58,46 @@ impl OctansApp {
         let origin = resp.rect.min;
         self.canvas_size = resp.rect.size();
 
-        // Pan with a background drag.
-        if resp.dragged() {
+        // Background drag: Shift-drag rubber-band box-selects; a plain drag pans (Blender uses
+        // MMB to pan, but Octans kept LMB pan — Shift frees box-select without stealing it).
+        let shift = ui.input(|i| i.modifiers.shift);
+        if resp.drag_started() && shift {
+            self.box_sel = resp.interact_pointer_pos();
+        }
+        if self.box_sel.is_some() {
+            if resp.drag_stopped() {
+                if let (Some(a), Some(b)) = (
+                    self.box_sel,
+                    resp.interact_pointer_pos().or(resp.hover_pos()),
+                ) {
+                    // Screen rect → world rect; select every node whose box intersects it.
+                    let to_world =
+                        |p: Pos2| ((p - origin - self.camera.pan) / self.camera.zoom).to_pos2();
+                    let sel_rect = egui::Rect::from_two_pos(to_world(a), to_world(b));
+                    if !shift {
+                        // (kept for parity; Shift is held to start, so this rarely runs)
+                    }
+                    for vn in &self.view.nodes {
+                        if vn.dead {
+                            continue;
+                        }
+                        if sel_rect.intersects(self.layout.rects[vn.id.0]) {
+                            self.sel_set.insert(vn.id.0);
+                        }
+                    }
+                    self.selected = None;
+                }
+                self.box_sel = None;
+            }
+        } else if resp.dragged() {
             self.camera.pan += resp.drag_delta();
         }
+        let box_rect = if let (Some(a), true) = (self.box_sel, resp.dragged()) {
+            resp.interact_pointer_pos()
+                .map(|b| egui::Rect::from_two_pos(a, b))
+        } else {
+            None
+        };
         // Zoom on scroll, centered on the cursor.
         let scroll = ui.input(|i| i.smooth_scroll_delta.y);
         if scroll != 0.0 {
@@ -908,6 +944,9 @@ impl OctansApp {
         let mut connect: Option<(NodeId, String, NodeId, String)> = None;
         let mut disconnect: Option<(NodeId, String)> = None;
 
+        let reach = 16.0 * zoom.max(0.6);
+        // A wire drag released in empty space: (screen pos, world pos, source).
+        let mut open_search: Option<(Pos2, Pos2, crate::PendingWire)> = None;
         for ((nid, port), &p) in &out_pin {
             let rect = egui::Rect::from_center_size(p, egui::Vec2::splat(2.0 * pin_r));
             let resp = ui.interact(
@@ -926,14 +965,20 @@ impl OctansApp {
                     let mut best: Option<(usize, String, f32)> = None;
                     for ((tn, tp), &q) in &in_pin {
                         let d = q.distance(cur);
-                        if d < 16.0 * zoom.max(0.6)
-                            && best.as_ref().is_none_or(|(_, _, bd)| d < *bd)
-                        {
+                        if d < reach && best.as_ref().is_none_or(|(_, _, bd)| d < *bd) {
                             best = Some((*tn, tp.clone(), d));
                         }
                     }
                     if let Some((tn, tp, _)) = best {
                         connect = Some((NodeId(*nid), port.clone(), NodeId(tn), tp));
+                    } else if let Some(ty) = self.port_type(NodeId(*nid), port, false) {
+                        // Empty space → link-drag-search: open the add menu, auto-wire on pick.
+                        let world = ((cur - origin - cam.pan) / cam.zoom).to_pos2();
+                        open_search = Some((
+                            cur,
+                            world,
+                            crate::PendingWire::FromOutput(NodeId(*nid), port.clone(), ty),
+                        ));
                     }
                 }
             }
@@ -943,14 +988,47 @@ impl OctansApp {
             let resp = ui.interact(
                 rect,
                 egui::Id::new(("inpin", nid, port)),
-                egui::Sense::click(),
+                egui::Sense::click_and_drag(),
             );
+            if resp.dragged() {
+                if let Some(cur) = resp.interact_pointer_pos() {
+                    rubber = Some((cur, p));
+                }
+            }
+            if resp.drag_stopped() {
+                if let Some(cur) = resp.interact_pointer_pos() {
+                    // nearest OUTPUT pin within reach → wire it into this input
+                    let mut best: Option<(usize, String, f32)> = None;
+                    for ((fna, fpa), &q) in &out_pin {
+                        let d = q.distance(cur);
+                        if d < reach && best.as_ref().is_none_or(|(_, _, bd)| d < *bd) {
+                            best = Some((*fna, fpa.clone(), d));
+                        }
+                    }
+                    if let Some((fna, fpa, _)) = best {
+                        connect = Some((NodeId(fna), fpa, NodeId(*nid), port.clone()));
+                    } else if let Some(ty) = self.port_type(NodeId(*nid), port, true) {
+                        // Empty space → search for a SOURCE to feed this input.
+                        let world = ((cur - origin - cam.pan) / cam.zoom).to_pos2();
+                        open_search = Some((
+                            cur,
+                            world,
+                            crate::PendingWire::ToInput(NodeId(*nid), port.clone(), ty),
+                        ));
+                    }
+                }
+            }
             if resp.secondary_clicked() {
                 disconnect = Some((NodeId(*nid), port.clone()));
             }
             if resp.hovered() {
-                resp.on_hover_text("right-click to disconnect");
+                resp.on_hover_text("drag to wire · right-click to disconnect");
             }
+        }
+        if let Some((screen, world, pending)) = open_search {
+            self.add_menu_at = Some((screen, world));
+            self.add_menu_filter.clear();
+            self.pending_wire = Some(pending);
         }
 
         if let Some((a, b)) = rubber {
@@ -968,28 +1046,124 @@ impl OctansApp {
         if let Some((tnode, tport)) = disconnect {
             self.disconnect_edit(tnode, &tport);
         }
+
+        // Box-select rectangle on top of everything.
+        if let Some(rect) = box_rect {
+            painter.rect_filled(
+                rect,
+                CornerRadius::same(2),
+                Color32::from_rgba_unmultiplied(120, 170, 240, 30),
+            );
+            painter.rect_stroke(
+                rect,
+                CornerRadius::same(2),
+                Stroke::new(1.0, Color32::from_rgb(120, 170, 240)),
+                StrokeKind::Inside,
+            );
+        }
     }
 }
 
 impl OctansApp {
+    /// The TypeSpec of a node's port (`input` selects the side). For link-drag-search filtering.
+    pub(crate) fn port_type(
+        &self,
+        node: NodeId,
+        port: &str,
+        input: bool,
+    ) -> Option<octans_core::TypeSpec> {
+        let n = self.graph.node(node)?;
+        let ports = if input { n.inputs() } else { n.outputs() };
+        ports.into_iter().find(|p| p.name == port).map(|p| p.ty)
+    }
+
+    /// Does catalog class `c` have a port on `side` (true=input) compatible with `ty`?
+    fn class_has_compatible(
+        c: &octans_core::NodeClass,
+        ty: &octans_core::TypeSpec,
+        input: bool,
+    ) -> bool {
+        if input {
+            c.inputs.iter().any(|(_, t, _)| t.compatible_with(ty))
+        } else {
+            c.outputs.iter().any(|(_, t)| t.compatible_with(ty))
+        }
+    }
+
+    /// After the add-menu creates a node, wire the pending link-drag to its first compatible port.
+    pub(crate) fn auto_connect_pending(&mut self, new_id: NodeId) {
+        let Some(pending) = self.pending_wire.take() else {
+            return;
+        };
+        match pending {
+            crate::PendingWire::FromOutput(src, sport, _) => {
+                // src.output → new node's first compatible input
+                if let Some(n) = self.graph.node(new_id) {
+                    if let Some(p) = n
+                        .inputs()
+                        .into_iter()
+                        .find(|p| self.graph.can_connect(src, &sport, new_id, p.name).is_ok())
+                    {
+                        let name = p.name.to_string();
+                        self.try_connect(src, &sport, new_id, &name);
+                    }
+                }
+            }
+            crate::PendingWire::ToInput(dst, dport, _) => {
+                // new node's first compatible output → dst.input
+                if let Some(n) = self.graph.node(new_id) {
+                    if let Some(p) = n
+                        .outputs()
+                        .into_iter()
+                        .find(|p| self.graph.can_connect(new_id, p.name, dst, &dport).is_ok())
+                    {
+                        let name = p.name.to_string();
+                        self.try_connect(new_id, &name, dst, &dport);
+                    }
+                }
+            }
+        }
+    }
+
     /// The Shift+A / right-click searchable add-menu — nodes land at the cursor (Blender-style).
+    /// When a link-drag opened it (`pending_wire`), the list is filtered to compatible nodes and
+    /// the chosen node is auto-wired.
     pub(crate) fn add_menu_window(&mut self, ctx: &egui::Context) {
         let Some((screen, world)) = self.add_menu_at else {
             return;
         };
+        // Compatibility filter from the pending wire (if any).
+        let filter_ty: Option<(octans_core::TypeSpec, bool)> = match &self.pending_wire {
+            // dragged from an output → need a node with a compatible INPUT
+            Some(crate::PendingWire::FromOutput(_, _, ty)) => Some((ty.clone(), true)),
+            // dragged from an input → need a node with a compatible OUTPUT
+            Some(crate::PendingWire::ToInput(_, _, ty)) => Some((ty.clone(), false)),
+            None => None,
+        };
         let mut chosen: Option<&'static str> = None;
         let mut open = true;
-        egui::Window::new("add node")
+        let title = if filter_ty.is_some() {
+            "add + connect"
+        } else {
+            "add node"
+        };
+        egui::Window::new(title)
             .open(&mut open)
             .fixed_pos(screen)
             .collapsible(false)
             .resizable(false)
             .default_width(240.0)
             .show(ctx, |ui| {
+                let compatible = |c: &octans_core::NodeClass| -> bool {
+                    match &filter_ty {
+                        Some((ty, input)) => Self::class_has_compatible(c, ty, *input),
+                        None => true,
+                    }
+                };
                 let search = ui.text_edit_singleline(&mut self.add_menu_filter);
                 search.request_focus();
                 let filter = self.add_menu_filter.to_lowercase();
-                if filter.is_empty() {
+                if filter.is_empty() && filter_ty.is_none() {
                     // Blender-style: one submenu per category.
                     for (category, classes) in self.catalog.by_category() {
                         ui.menu_button(category, |ui| {
@@ -1002,13 +1176,17 @@ impl OctansApp {
                         });
                     }
                 } else {
-                    // Searching: flat filtered list (Blender's search behaves the same way).
+                    // Searching or link-drag: flat filtered list.
                     egui::ScrollArea::vertical()
                         .max_height(300.0)
                         .show(ui, |ui| {
                             for (category, classes) in self.catalog.by_category() {
                                 for c in classes {
-                                    if !c.display_name.contains(&filter)
+                                    if !compatible(c) {
+                                        continue;
+                                    }
+                                    if !filter.is_empty()
+                                        && !c.display_name.contains(&filter)
                                         && !c.type_id.contains(&filter)
                                     {
                                         continue;
@@ -1025,15 +1203,18 @@ impl OctansApp {
         if let Some(type_id) = chosen {
             if let Some(id) = self.add_node_from_catalog(type_id) {
                 self.manual_pos.insert(id.0, world);
+                self.auto_connect_pending(id);
                 self.relayout();
                 self.selected = Some(id);
                 self.sel_set.clear();
                 self.sel_set.insert(id.0);
             }
             self.add_menu_at = None;
+            self.pending_wire = None;
         }
         if !open {
             self.add_menu_at = None;
+            self.pending_wire = None;
         }
     }
 }

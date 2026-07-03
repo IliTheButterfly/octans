@@ -1422,3 +1422,46 @@ mod mute_tests {
         );
     }
 }
+
+#[cfg(test)]
+mod interaction_tests {
+    use crate::scene::SceneKind;
+    use crate::{OctansApp, PendingWire};
+    use octans_core::NodeId;
+
+    /// Link-drag-search: with a pending wire from the camera's `frame` output, creating a
+    /// Threshold auto-wires cam.frame → threshold.image (first compatible input).
+    #[test]
+    fn link_drag_from_output_autowires_new_node() {
+        let mut app = OctansApp::from_scene(SceneKind::Diagnostics);
+        let cam = NodeId(0);
+        let ty = app.port_type(cam, "frame", false).unwrap();
+        app.pending_wire = Some(PendingWire::FromOutput(cam, "frame".into(), ty));
+        let thr = app.add_node_from_catalog("octans.std.threshold").unwrap();
+        app.auto_connect_pending(thr);
+        assert!(
+            app.graph.has_edge(cam, "frame", thr, "image"),
+            "cam.frame auto-wired into the new threshold's image input"
+        );
+        assert!(app.pending_wire.is_none(), "pending consumed");
+    }
+
+    /// Input-side link-drag: pending ToInput on a threshold's `image` finds a new source node's
+    /// compatible output and wires it in.
+    #[test]
+    fn link_drag_from_input_autowires_source() {
+        let mut app = OctansApp::from_scene(SceneKind::Diagnostics);
+        // add a fresh threshold with an unconnected image input
+        let thr = app.add_node_from_catalog("octans.std.threshold").unwrap();
+        let ty = app.port_type(thr, "image", true).unwrap();
+        app.pending_wire = Some(PendingWire::ToInput(thr, "image".into(), ty));
+        let cam = app
+            .add_node_from_catalog("octans.std.synthetic_camera")
+            .unwrap();
+        app.auto_connect_pending(cam);
+        assert!(
+            app.graph.has_edge(cam, "frame", thr, "image"),
+            "new camera's frame auto-wired into the threshold"
+        );
+    }
+}

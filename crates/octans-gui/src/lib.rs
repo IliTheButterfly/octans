@@ -311,10 +311,24 @@ pub struct OctansApp {
     /// A node drag in progress: `(grabbed node, [(member, its before-position)])`. When the
     /// grabbed node is part of a multi-selection, every selected node moves together.
     pub(crate) drag_start: Option<DragGroup>,
+    /// A wire dropped in empty space, awaiting the add-menu's node choice (link-drag-search).
+    pub(crate) pending_wire: Option<PendingWire>,
+    /// Box-select anchor (screen space) while a Shift-drag rectangle is active.
+    pub(crate) box_sel: Option<egui::Pos2>,
 }
 
 /// A drag in progress: the grabbed node id + every moving member with its pre-drag position.
 pub(crate) type DragGroup = (usize, Vec<(usize, Option<(f32, f32)>)>);
+
+/// A wire drag released in empty canvas — the pending endpoint the add-menu will auto-connect to
+/// (link-drag-search). Carries the port's type so the menu can filter to compatible nodes.
+#[derive(Clone)]
+pub(crate) enum PendingWire {
+    /// Dragged from a node OUTPUT; the created node's first compatible INPUT gets wired.
+    FromOutput(NodeId, String, octans_core::TypeSpec),
+    /// Dragged from a node INPUT; the created node's first compatible OUTPUT feeds it.
+    ToInput(NodeId, String, octans_core::TypeSpec),
+}
 
 impl OctansApp {
     pub fn new(_cc: &eframe::CreationContext<'_>, kind: SceneKind) -> Self {
@@ -406,6 +420,8 @@ impl OctansApp {
             undo_stack: Vec::new(),
             redo_stack: Vec::new(),
             drag_start: None,
+            pending_wire: None,
+            box_sel: None,
         }
     }
 
@@ -1019,6 +1035,8 @@ impl OctansApp {
                     ("drag output pin → input pin", "connect (type-checked)"),
                     ("right-click input pin", "disconnect"),
                     ("Shift+A / right-click canvas", "add menu: category submenus (Blender-style), type to search"),
+                    ("drag a wire into empty space", "link-drag search: opens a type-filtered add menu and auto-wires the new node (works from an output OR an input)"),
+                    ("Shift+drag on empty canvas", "box-select nodes"),
                     ("composite containers", "loops/switches are BOXES: branch tabs on the box (● = ran last tick), body drawn inside; click an inner node to edit its template"),
                     ("▾ / ▸ on a composite", "collapse to a plain node / expand the container"),
                     ("⛶ / double-click composite", "fullscreen view: tabs per branch, ⇩ unfold into canvas"),
