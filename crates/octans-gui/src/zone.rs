@@ -38,6 +38,28 @@ impl OctansApp {
                     )
                 }
             }
+            "bool_switch" => {
+                // bool select: false → branch 0, true → branch 1
+                let as_idx = |b: &bool| usize::from(*b);
+                if let Some(e) = self
+                    .graph
+                    .edges()
+                    .find(|e| e.to.0 == id && e.to_port == "select")
+                {
+                    self.values
+                        .get(&(e.from.0, e.from_port))
+                        .and_then(|v| v.downcast_ref::<bool>())
+                        .map(as_idx)
+                } else {
+                    Some(
+                        self.graph
+                            .input_default(NodeId(id), "select")
+                            .and_then(|v| v.downcast_ref::<bool>())
+                            .map(as_idx)
+                            .unwrap_or(0),
+                    )
+                }
+            }
             "strategy" => self
                 .strategies
                 .iter()

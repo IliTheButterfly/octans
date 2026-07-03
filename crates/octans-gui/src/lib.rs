@@ -58,6 +58,23 @@ pub struct CompositeInfo {
     pub kind: String,
     pub branches: Vec<String>,
     pub count: usize,
+    /// Optional per-branch display names (Blender lets you name a Switch case). Shorter than or
+    /// equal to `branches`; a missing entry falls back to the branch's template name. Defaulted
+    /// so older saved graphs (no labels) still load.
+    #[serde(default)]
+    pub labels: Vec<String>,
+}
+
+impl CompositeInfo {
+    /// Display name for branch `i`: the user's label if set, else the backing template name.
+    pub fn label_for(&self, i: usize) -> &str {
+        self.labels
+            .get(i)
+            .filter(|s| !s.is_empty())
+            .or_else(|| self.branches.get(i))
+            .map(|s| s.as_str())
+            .unwrap_or("")
+    }
 }
 
 /// Which tab the right side panel (the Blender-style properties region) shows.

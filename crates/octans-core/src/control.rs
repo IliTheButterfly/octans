@@ -392,3 +392,130 @@ impl Node for BranchSwitch {
         }
     }
 }
+
+/// A **boolean** control-flow switch: an if/else zone. Exactly two branches sharing one boundary
+/// signature — index 0 is the `false` branch, index 1 the `true` branch — with a `select: bool`
+/// data input choosing which runs this tick. The two-case sugar over [`BranchSwitch`]; each branch
+/// keeps its own state across ticks.
+pub struct BoolSwitch {
+    names: Vec<&'static str>,
+    branches: Vec<Body>,
+}
+
+impl BoolSwitch {
+    pub fn builder() -> BoolSwitchBuilder {
+        BoolSwitchBuilder::default()
+    }
+
+    /// Branch names — `[false-branch, true-branch]`.
+    pub fn branch_names(&self) -> &[&'static str] {
+        &self.names
+    }
+}
+
+impl Node for BoolSwitch {
+    fn node_type(&self) -> &'static str {
+        "octans.core.bool_switch"
+    }
+    fn control_ports(&self) -> &'static [&'static str] {
+        &["select"]
+    }
+
+    fn inputs(&self) -> Vec<PortSpec> {
+        let mut ports = vec![PortSpec::with_default(
+            "select",
+            bool::type_spec(),
+            Value::new(false),
+        )];
+        ports.extend(
+            self.branches[0]
+                .inputs
+                .iter()
+                .map(|b| PortSpec::new(b.name, b.ty.clone())),
+        );
+        ports
+    }
+
+    fn outputs(&self) -> Vec<PortSpec> {
+        self.branches[0]
+            .outputs
+            .iter()
+            .map(|b| PortSpec::new(b.name, b.ty.clone()))
+            .collect()
+    }
+
+    fn prepare(&self, registry: &Registry) {
+        for b in &self.branches {
+            b.prepare(registry);
+        }
+    }
+
+    fn new_local(&self) -> Box<dyn Any + Send> {
+        Box::new(
+            self.branches
+                .iter()
+                .map(|b| b.new_state())
+                .collect::<Vec<Vec<Box<dyn Any + Send>>>>(),
+        )
+    }
+
+    fn process(&self, ctx: &Context, local: &mut dyn Any, inputs: &Inputs, outputs: &mut Outputs) {
+        let sel = usize::from(*inputs.get::<bool>("select"));
+        let states = local
+            .downcast_mut::<Vec<Vec<Box<dyn Any + Send>>>>()
+            .expect("BoolSwitch local state is per-branch state sets");
+        let body = &self.branches[sel];
+
+        let mut injected: HashMap<(usize, &'static str), Value> = HashMap::new();
+        for b in &body.inputs {
+            injected.insert((b.node, b.port), inputs.value(b.name).clone());
+        }
+        let store = body.run(ctx, &mut states[sel], &injected);
+        for b in &body.outputs {
+            if let Some(v) = store.get(&(b.node, b.port)) {
+                outputs.set_value(b.name, v.clone());
+            }
+        }
+    }
+}
+
+/// Builder for a [`BoolSwitch`]: add the `false` branch then the `true` branch, then `build`.
+#[derive(Default)]
+pub struct BoolSwitchBuilder {
+    names: Vec<&'static str>,
+    bodies: Vec<Body>,
+}
+
+impl BoolSwitchBuilder {
+    /// Add a branch that is a single node (first added = the `false` branch).
+    pub fn node(mut self, name: &'static str, n: impl Node + 'static) -> Self {
+        self.names.push(name);
+        self.bodies.push(Body::from_node(Box::new(n)));
+        self
+    }
+
+    /// Add a branch that is a whole group/subgraph (first added = the `false` branch).
+    pub fn group(mut self, name: &'static str, template: &GroupTemplate) -> Self {
+        self.names.push(name);
+        self.bodies.push(Body::from_group(template));
+        self
+    }
+
+    pub fn build(self) -> BoolSwitch {
+        assert_eq!(
+            self.bodies.len(),
+            2,
+            "a BoolSwitch needs exactly two branches (false, true)"
+        );
+        assert!(
+            self.bodies[1].same_signature(&self.bodies[0]),
+            "BoolSwitch branch `{}` has a different boundary signature than `{}`",
+            self.names[1],
+            self.names[0]
+        );
+        BoolSwitch {
+            names: self.names,
+            branches: self.bodies,
+        }
+    }
+}

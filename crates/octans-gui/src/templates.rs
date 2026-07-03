@@ -275,10 +275,19 @@ impl OctansApp {
             let names = cfg_branches(cfg);
             Box::new(octans_core::GroupNode::group(&tpl(&t, &names[0], &b)))
         });
-        let (t, b) = (tpls, base);
+        let (t, b) = (tpls.clone(), base.clone());
         facs.register("octans.core.branch_switch", move |cfg| {
             let names = cfg_branches(cfg);
             let mut builder = octans_core::BranchSwitch::builder();
+            for name in &names {
+                builder = builder.group(leak(name), &tpl(&t, name, &b));
+            }
+            Box::new(builder.build())
+        });
+        let (t, b) = (tpls, base);
+        facs.register("octans.core.bool_switch", move |cfg| {
+            let names = cfg_branches(cfg);
+            let mut builder = octans_core::BoolSwitch::builder();
             for name in &names {
                 builder = builder.group(leak(name), &tpl(&t, name, &b));
             }
@@ -304,6 +313,7 @@ impl OctansApp {
         let idx = self.templates.len() - 1;
         match kind {
             "branch_switch" => self.add_branch_switch(idx, idx),
+            "bool_switch" => self.add_bool_switch(idx, idx),
             "strategy" => self.add_strategy(idx, idx),
             k => self.add_composite(k, idx),
         }
@@ -415,6 +425,38 @@ impl OctansApp {
         .ok()
     }
 
+    /// Build a BoolSwitch (if/else zone) over exactly two named template branches (false, true).
+    pub(crate) fn build_bool_switch_n(&self, names: &[String]) -> Option<Box<dyn Node>> {
+        fn leak(s: &str) -> &'static str {
+            Box::leak(s.to_string().into_boxed_str())
+        }
+        if names.len() != 2 {
+            return None;
+        }
+        let mut tpls = Vec::new();
+        for name in names {
+            let (n, spec) = self.templates.iter().find(|(t, _)| t == name)?;
+            tpls.push((
+                leak(n),
+                GroupTemplate::from_spec(
+                    n,
+                    spec.clone(),
+                    self.node_registry.clone(),
+                    self.graph.registry(),
+                )
+                .ok()?,
+            ));
+        }
+        std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            let mut builder = octans_core::BoolSwitch::builder();
+            for (name, tpl) in &tpls {
+                builder = builder.group(name, tpl);
+            }
+            Box::new(builder.build()) as Box<dyn Node>
+        }))
+        .ok()
+    }
+
     /// Place a BranchSwitch over templates `a`/`b`: a `select` data input picks which branch
     /// runs each tick (recorded, undoable; the inspector shows the branches as tabs).
     pub fn add_branch_switch(&mut self, a: usize, b: usize) {
@@ -443,11 +485,53 @@ impl OctansApp {
                 kind: "branch_switch".into(),
                 branches: vec![na.clone(), nb.clone()],
                 count: 0,
+                labels: Vec::new(),
             },
         );
         self.push_edit(EditAction::AddComposite {
             id: id.0,
             kind: "branch_switch".to_string(),
+            template: na,
+            count: 0,
+            template_b: Some(nb),
+        });
+        self.rebuild_after_edit();
+    }
+
+    /// Place a BoolSwitch (if/else zone) over templates `a`/`b`: a `select: bool` input picks the
+    /// false (a) or true (b) branch each tick (recorded, undoable; tabs read false/true).
+    pub fn add_bool_switch(&mut self, a: usize, b: usize) {
+        let (Some((na, sa)), Some((nb, sb))) = (self.templates.get(a), self.templates.get(b))
+        else {
+            return;
+        };
+        let names = |v: &[BoundarySpec]| {
+            let mut n: Vec<String> = v.iter().map(|b| b.name.clone()).collect();
+            n.sort();
+            n
+        };
+        if names(&sa.inputs) != names(&sb.inputs) || names(&sa.outputs) != names(&sb.outputs) {
+            self.edit_error = Some("branches need matching boundary port names".into());
+            return;
+        }
+        let (na, nb) = (na.clone(), nb.clone());
+        let Some(node) = self.build_bool_switch_n(&[na.clone(), nb.clone()]) else {
+            self.edit_error = Some("branches' port types don't match".into());
+            return;
+        };
+        let id = self.graph.add_boxed(node);
+        self.composite_branches.insert(
+            id.0,
+            crate::CompositeInfo {
+                kind: "bool_switch".into(),
+                branches: vec![na.clone(), nb.clone()],
+                count: 0,
+                labels: Vec::new(),
+            },
+        );
+        self.push_edit(EditAction::AddComposite {
+            id: id.0,
+            kind: "bool_switch".to_string(),
             template: na,
             count: 0,
             template_b: Some(nb),
@@ -483,6 +567,7 @@ impl OctansApp {
                 kind: "strategy".into(),
                 branches: vec![na.clone(), nb.clone()],
                 count: 0,
+                labels: Vec::new(),
             },
         );
         self.push_edit(EditAction::AddComposite {
@@ -521,6 +606,7 @@ impl OctansApp {
                 kind: kind.to_string(),
                 branches: vec![name.clone()],
                 count: self.loop_count,
+                labels: Vec::new(),
             },
         );
         self.push_edit(EditAction::AddComposite {
@@ -599,6 +685,16 @@ impl OctansApp {
                     action = Some(("branch_switch", i));
                 }
                 if ui
+                    .small_button("🔘 if/else")
+                    .on_hover_text(
+                        "a boolean switch: a `select: bool` input picks the false or true \
+                         branch — both start as this template (edit in 🔧)",
+                    )
+                    .clicked()
+                {
+                    action = Some(("bool_switch", i));
+                }
+                if ui
                     .small_button("⚖ strategy")
                     .on_hover_text(
                         "a Pyxis-tunable node — variants start as this template; add/swap \
@@ -660,6 +756,10 @@ impl OctansApp {
 
         if let Some(("branch_switch", i)) = action {
             self.add_branch_switch(i, i);
+            action = None;
+        }
+        if let Some(("bool_switch", i)) = action {
+            self.add_bool_switch(i, i);
             action = None;
         }
         if let Some(("strategy", i)) = action {

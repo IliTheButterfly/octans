@@ -116,7 +116,7 @@ impl OctansApp {
                 "feedback" => self.add_feedback_ui(),
                 // Blank composites: create an empty template and place a zone over it, so
                 // loops/switches/groups exist BEFORE any template does.
-                "group" | "loop" | "branch_switch" | "strategy" | "map" => {
+                "group" | "loop" | "branch_switch" | "bool_switch" | "strategy" | "map" => {
                     self.add_blank_zone(type_id)
                 }
                 _ => {

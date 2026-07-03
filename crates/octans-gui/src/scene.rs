@@ -365,6 +365,7 @@ pub fn branches() -> Scene {
             kind: "branch_switch".into(),
             branches: vec!["invert_t".into(), "blur_t".into()],
             count: 0,
+            labels: vec!["invert".into(), "blur".into()],
         },
     );
     Scene {
@@ -462,6 +463,7 @@ pub fn loops() -> Scene {
             kind: "loop".into(),
             branches: vec!["fib".into()],
             count: 3,
+            labels: Vec::new(),
         },
     );
     composites.insert(
@@ -470,6 +472,7 @@ pub fn loops() -> Scene {
             kind: "loop".into(),
             branches: vec!["acc".into()],
             count: 5,
+            labels: Vec::new(),
         },
     );
     Scene {

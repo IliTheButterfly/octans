@@ -36,7 +36,10 @@ pub mod viz;
 
 pub use catalog::{Catalog, NodeClass};
 pub use context::{Context, Diagnostic, LogLevel};
-pub use control::{BranchSwitch, BranchSwitchBuilder, Loop, LoopIndex, Switch, LOOP_INDEX_TYPE};
+pub use control::{
+    BoolSwitch, BoolSwitchBuilder, BranchSwitch, BranchSwitchBuilder, Loop, LoopIndex, Switch,
+    LOOP_INDEX_TYPE,
+};
 pub use gather::{Gather, Scatter};
 pub use graph::{tombstone, ConnectError, EdgeView, Graph, NodeId, TOMBSTONE_TYPE};
 pub use group::{group, GroupBuilder, GroupInstance, GroupTemplate};

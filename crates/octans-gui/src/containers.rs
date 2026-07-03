@@ -24,6 +24,8 @@ const MAX_BODY: (f32, f32) = (440.0, 320.0);
 pub(crate) struct ContainerDraw {
     pub kind: String,
     pub branches: Vec<String>,
+    /// Per-branch display names (parallel to `branches`; falls back to the template name).
+    pub labels: Vec<String>,
     /// Selected branch tab (clamped).
     pub tab: usize,
     /// Template of the selected tab, if it still exists.
@@ -62,6 +64,7 @@ pub(crate) fn kind_icon(kind: &str) -> &'static str {
         "map" => "∥",
         "strategy" => "⚖",
         "branch_switch" => "🔀",
+        "bool_switch" => "🔘",
         "group" => "▣",
         _ => "◈",
     }
@@ -188,6 +191,9 @@ impl OctansApp {
                 id,
                 ContainerDraw {
                     kind: info.kind.clone(),
+                    labels: (0..info.branches.len())
+                        .map(|i| info.label_for(i).to_string())
+                        .collect(),
                     branches: info.branches.clone(),
                     tab,
                     template: cached.then_some(name),

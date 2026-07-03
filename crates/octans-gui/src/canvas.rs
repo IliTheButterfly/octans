@@ -497,7 +497,8 @@ impl OctansApp {
                 );
                 painter.rect_filled(strip, CornerRadius::same(0), Color32::from_gray(38));
                 let mut tx = cam.to_screen(pos2(wr.left() + 6.0, wr.top() + TITLE_H + 2.0), origin);
-                for (i, name) in cd.branches.iter().enumerate() {
+                for i in 0..cd.branches.len() {
+                    let name = cd.labels.get(i).unwrap_or(&cd.branches[i]);
                     // Tab reads "<select value>: <name>" — the selector value that picks this
                     // case. Boolean switches label 0/1 as false/true; loops/maps have no selector.
                     let base = match branch_select_label(&cd.kind, i, cd.branches.len()) {
@@ -555,6 +556,7 @@ impl OctansApp {
                             "loop" => "loop",
                             "map" => "lane",
                             "branch_switch" => "case",
+                            "bool_switch" => "case",
                             "strategy" => "variant",
                             _ => "zone",
                         };

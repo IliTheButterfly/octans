@@ -50,6 +50,7 @@ impl OctansApp {
                 }
             }
             "branch_switch" => self.build_branch_switch_n(&info.branches),
+            "bool_switch" => self.build_bool_switch_n(&info.branches),
             kind => self.build_composite(kind, info.branches.first()?, info.count),
         };
         let node = rebuilt?;
@@ -250,6 +251,30 @@ impl OctansApp {
                     ui.colored_label(Color32::from_rgb(140, 200, 140), "●")
                         .on_hover_text("ran last tick");
                 }
+                // Selector value that picks this case (0,1,… or false/true for a bool switch).
+                if let Some(sv) =
+                    crate::canvas::branch_select_label(&info.kind, i, info.branches.len())
+                {
+                    ui.monospace(format!("{sv}:"));
+                }
+                // Editable display name (Blender lets you name a Switch case).
+                let mut label = info.label_for(i).to_string();
+                if ui
+                    .add(
+                        egui::TextEdit::singleline(&mut label)
+                            .desired_width(90.0)
+                            .hint_text("name"),
+                    )
+                    .on_hover_text("case name shown on the tab")
+                    .changed()
+                {
+                    let mut a = info.clone();
+                    if a.labels.len() < a.branches.len() {
+                        a.labels.resize(a.branches.len(), String::new());
+                    }
+                    a.labels[i] = label;
+                    after = Some(a);
+                }
                 let mut pick = b.clone();
                 egui::ComboBox::from_id_salt(("branch-pick", sel.0, i))
                     .selected_text(pick.clone())
@@ -259,7 +284,9 @@ impl OctansApp {
                                 pick = name.clone();
                             }
                         }
-                    });
+                    })
+                    .response
+                    .on_hover_text("template backing this case");
                 if pick != *b {
                     let mut a = info.clone();
                     a.branches[i] = pick;
@@ -269,11 +296,17 @@ impl OctansApp {
                     if info.branches.len() > 1 && ui.small_button("✕").clicked() {
                         let mut a = info.clone();
                         a.branches.remove(i);
+                        if i < a.labels.len() {
+                            a.labels.remove(i);
+                        }
                         after = Some(a);
                     }
                     if i > 0 && ui.small_button("⬆").clicked() {
                         let mut a = info.clone();
                         a.branches.swap(i - 1, i);
+                        if i < a.labels.len() {
+                            a.labels.swap(i - 1, i);
+                        }
                         after = Some(a);
                     }
                 }
@@ -979,6 +1012,39 @@ mod container_tests {
         assert!(bc.in_box.right() < bc.lay.rects[0].left());
         assert!(bc.out_box.left() > bc.lay.rects[0].right());
         assert!(bc.bounds.contains_rect(bc.in_box) && bc.bounds.contains_rect(bc.out_box));
+    }
+
+    /// A boolean switch places as a `bool_switch` composite with exactly two branches whose tabs
+    /// read false/true; per-branch display labels round-trip through a CompositeInfo edit.
+    #[test]
+    fn bool_switch_has_two_false_true_branches_and_nameable_labels() {
+        let mut app = OctansApp::from_scene(SceneKind::Diagnostics);
+        app.add_blank_zone("bool_switch");
+        let (id, info) = app
+            .composite_branches
+            .iter()
+            .find(|(_, i)| i.kind == "bool_switch")
+            .map(|(id, i)| (*id, i.clone()))
+            .expect("bool switch placed");
+        assert_eq!(info.branches.len(), 2, "false + true branches");
+        assert_eq!(
+            crate::canvas::branch_select_label("bool_switch", 0, 2).as_deref(),
+            Some("false")
+        );
+        assert_eq!(
+            crate::canvas::branch_select_label("bool_switch", 1, 2).as_deref(),
+            Some("true")
+        );
+        // Name the true branch; the label survives a rebuild (undoable CompositeEdit).
+        let mut after = info.clone();
+        after.labels = vec!["off".into(), "on".into()];
+        app.apply_composite_edit(id, after);
+        let got = &app.composite_branches[&id];
+        assert_eq!(got.label_for(0), "off");
+        assert_eq!(got.label_for(1), "on");
+        // Undo restores the un-labeled state.
+        app.undo();
+        assert_eq!(app.composite_branches[&id].label_for(0), info.branches[0]);
     }
 
     /// The Math node exposes exactly the operands its op uses (Blender behavior): `floor` is

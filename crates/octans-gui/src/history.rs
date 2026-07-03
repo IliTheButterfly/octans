@@ -454,6 +454,14 @@ impl OctansApp {
                                 self.graph.replace_node(NodeId(*id), node);
                             }
                         }
+                    } else if kind == "bool_switch" {
+                        if let Some(tb) = template_b {
+                            if let Some(node) =
+                                self.build_bool_switch_n(&[template.clone(), tb.clone()])
+                            {
+                                self.graph.replace_node(NodeId(*id), node);
+                            }
+                        }
                     } else if let Some(node) = self.build_composite(kind, template, *count) {
                         self.graph.replace_node(NodeId(*id), node);
                     }
@@ -467,6 +475,7 @@ impl OctansApp {
                             kind: kind.clone(),
                             branches,
                             count: *count,
+                            labels: Vec::new(),
                         },
                     );
                 } else {

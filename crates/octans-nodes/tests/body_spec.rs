@@ -249,6 +249,58 @@ fn branch_switch_routes_whole_subgraphs_by_data() {
     );
 }
 
+#[test]
+fn bool_switch_routes_by_bool() {
+    // Same two branches, but selected by a bool: false → branch 0 (affine), true → branch 1 (pass).
+    let pass: BodySpec = serde_json::from_value(serde_json::json!({
+        "nodes": [ { "type": "octans.math.math", "config": { "op": "add" } } ],
+        "edges": [],
+        "inputs":  [ { "name": "x", "node": 0, "port": "a" } ],
+        "outputs": [ { "name": "y", "node": 0, "port": "value" } ],
+    }))
+    .unwrap();
+    let facs = factories();
+    let affine = GroupTemplate::from_spec("affine", affine_spec(), facs.clone(), &types()).unwrap();
+    let passthrough = GroupTemplate::from_spec("pass", pass, facs, &types()).unwrap();
+
+    let sw = BoolSwitch::builder()
+        .group("affine", &affine)
+        .group("pass", &passthrough)
+        .build();
+    assert_eq!(sw.branch_names(), ["affine", "pass"]);
+
+    let mut reg = Registry::new();
+    register_primitives(&mut reg);
+    let mut g = Graph::new(reg);
+    let x = g.add(FloatValue { value: 5.0 });
+    let sel = g.add(Time); // tick 1, 2, 3…
+    let cmp = g.add(Compare {
+        op: "greater".into(),
+        epsilon: 1e-9,
+    });
+    let thr = g.add(FloatValue { value: 1.5 });
+    let n = g.add(sw);
+    g.connect(x, "value", n, "x").unwrap();
+    // select = (tick > 1.5): false on tick 1 (→ branch 0), true after (→ branch 1)
+    g.connect(sel, "value", cmp, "a").unwrap();
+    g.connect(thr, "value", cmp, "b").unwrap();
+    g.connect(cmp, "value", n, "select").unwrap();
+
+    let mut e = Mira::compile(&g).unwrap();
+    let t1 = e.run_tick(&g);
+    assert_eq!(
+        t1.output(n, "y").unwrap().downcast_ref::<f64>(),
+        Some(&20.0),
+        "tick 1 → false → branch 0 (affine): 5·2+10"
+    );
+    let t2 = e.run_tick(&g);
+    assert_eq!(
+        t2.output(n, "y").unwrap().downcast_ref::<f64>(),
+        Some(&5.0),
+        "tick 2 → true → branch 1 (pass): 5+0"
+    );
+}
+
 /// `defaults` entries travel with the body: a socketed `b` on the add node arrives both through
 /// group inlining (as a real graph socket) and through `Loop`/`Map` bodies (as run overrides).
 #[test]
