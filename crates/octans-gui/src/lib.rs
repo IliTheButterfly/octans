@@ -9,13 +9,13 @@ pub mod chrome;
 pub mod composite_props;
 pub mod containers;
 pub mod editops;
-pub mod fullscreen;
 pub mod history;
 pub mod inspector;
 pub mod keymap;
 pub mod layout;
 pub mod log_panel;
 pub mod model;
+pub mod navigate;
 pub mod palette;
 pub mod params;
 pub mod preview;
@@ -277,8 +277,10 @@ pub struct OctansApp {
     pub(crate) composite_branches: HashMap<usize, CompositeInfo>,
     /// Selected tab in the branch views.
     pub(crate) branch_tab: usize,
-    /// Composite node currently opened fullscreen (branch tabs over the whole window).
-    pub(crate) expanded: Option<usize>,
+    /// A pending "enter this composite" request (Tab / ⛶ / double-click), consumed next frame.
+    pub(crate) enter_request: Option<usize>,
+    /// The recursion stack of parent documents while editing group/loop bodies (Blender's Tab).
+    pub(crate) edit_stack: Vec<crate::navigate::EditLevel>,
     /// The Shift+A / right-click add-menu: `(screen pos, world pos)` where it opened.
     pub(crate) add_menu_at: Option<(egui::Pos2, egui::Pos2)>,
     pub(crate) add_menu_filter: String,
@@ -301,8 +303,6 @@ pub struct OctansApp {
     pub(crate) body_sel: Option<(usize, usize, usize)>,
     /// The template-node config being edited (keyed by `body_sel`).
     pub(crate) body_param_edit: Option<((usize, usize, usize), serde_json::Value)>,
-    /// An in-progress wire drag inside the fullscreen editor.
-    pub(crate) fs_wire: Option<crate::fullscreen::WireSrc>,
     /// Laid-out body views per template name (invalidated on any edit).
     pub(crate) body_cache: HashMap<String, crate::containers::BodyCache>,
     /// Per-composite container draw info, refreshed by `relayout`.
@@ -426,7 +426,8 @@ impl OctansApp {
             vp_scale: 40.0,
             sel_set: HashSet::new(),
             branch_tab: 0,
-            expanded: None,
+            enter_request: None,
+            edit_stack: Vec::new(),
             add_menu_at: None,
             add_menu_filter: String::new(),
             loop_count: 3,
@@ -438,7 +439,6 @@ impl OctansApp {
             branch_tab_of: HashMap::new(),
             body_sel: None,
             body_param_edit: None,
-            fs_wire: None,
             body_cache: HashMap::new(),
             containers: HashMap::new(),
             undo_stack: Vec::new(),
@@ -1125,9 +1125,10 @@ impl OctansApp {
                     ("Shift+D", "duplicate the selection (internal wiring preserved)"),
                     ("Ctrl+J frame", "wrap the selection in a labeled annotation box"),
                     ("Ctrl+G group", "capture the selection as a reusable group template"),
-                    ("composite containers", "loops/switches are BOXES: branch tabs on the box (● = ran last tick), body drawn inside; click an inner node to edit its template"),
+                    ("composite containers", "loops/switches/groups are BOXES: branch tabs (● = ran last tick), body drawn inside; click an inner node to edit its template in 🔧"),
+                    ("Tab / ↳ / double-click", "ENTER the group/loop — the whole view recurses into its body (Blender-style); edit it with every normal tool"),
+                    ("breadcrumb / Tab / Esc", "climb back out; on exit the edited body is written to the template (undoable) and every composite using it rebuilds"),
                     ("▾ / ▸ on a composite", "collapse to a plain node / expand the container"),
-                    ("⛶ / double-click composite", "fullscreen view: tabs per branch, ⇩ unfold into canvas"),
                     ("♻ sync (zones list)", "re-capture a frame's nodes into its template and rebuild every composite using it (one undo step); ➕/➖ adjust membership"),
                     ("Esc", "close fullscreen/add menu · clear selection"),
                     ("Delete", "delete the selected node"),
@@ -1339,6 +1340,9 @@ impl eframe::App for OctansApp {
         }
 
         egui::TopBottomPanel::top("toolbar").show(ctx, |ui| self.toolbar_ui(ui));
+        if !self.edit_stack.is_empty() {
+            egui::TopBottomPanel::top("breadcrumb").show(ctx, |ui| self.breadcrumb_ui(ui));
+        }
         egui::TopBottomPanel::bottom("statusbar").show(ctx, |ui| self.status_bar_ui(ui));
         egui::TopBottomPanel::bottom("log")
             .resizable(true)
@@ -1374,10 +1378,13 @@ impl eframe::App for OctansApp {
         egui::CentralPanel::default().show(ctx, |ui| self.canvas_ui(ui));
         self.palette_window(ctx);
         self.viewport_window(ctx);
-        self.expanded_window(ctx);
         self.add_menu_window(ctx);
         self.help_window(ctx);
         self.find_window(ctx);
+        // Enter a composite (Tab / ⛶ / double-click) — deferred so it runs outside the panels.
+        if let Some(id) = self.enter_request.take() {
+            self.enter_composite(id);
+        }
 
         // Everything keyboard goes through the data-driven, Blender-flavored keymap (see
         // keymap.rs; a runtime keybind editor over the same table is planned).

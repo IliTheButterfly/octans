@@ -18,7 +18,7 @@ pub enum KeyAction {
     FitView,
     /// Collapse/expand the selected composite container (Blender's H).
     ToggleCollapse,
-    /// Open/close the fullscreen editor for the selected composite (Blender's Tab into a group).
+    /// Tab: descend into the selected composite's body, or climb out one level.
     EnterGroup,
     /// Show/hide the right side panel (Blender's N panel).
     TogglePanel,
@@ -140,7 +140,7 @@ pub fn default_keymap() -> Vec<Keybind> {
             Tab,
             (false, false, false),
             EnterGroup,
-            "enter/leave the selected composite (fullscreen)",
+            "enter the selected group/loop, or exit one level",
         ),
         kb(
             N,
@@ -170,8 +170,8 @@ pub fn default_keymap() -> Vec<Keybind> {
 
 impl OctansApp {
     /// Dispatch this frame's keyboard input through the keymap. Suppressed while a text widget
-    /// wants the keyboard; destructive/selection actions are also suppressed while the
-    /// fullscreen editor is open (it has its own delete/Esc handling).
+    /// wants the keyboard. Editing keys act on the current document — which may be a group body
+    /// you've recursed into (Tab).
     pub(crate) fn handle_keys(&mut self, ctx: &egui::Context) {
         if ctx.wants_keyboard_input() {
             return;
@@ -189,15 +189,14 @@ impl OctansApp {
                 .collect()
         });
         for action in fired {
-            let fullscreen = self.expanded.is_some();
             match action {
-                KeyAction::DeleteSelected if !fullscreen => {
+                KeyAction::DeleteSelected => {
                     if let Some(sel) = self.selected {
                         self.delete_node(sel);
                     }
                 }
-                KeyAction::Duplicate if !fullscreen => self.duplicate_selection(),
-                KeyAction::SelectAll if !fullscreen => {
+                KeyAction::Duplicate => self.duplicate_selection(),
+                KeyAction::SelectAll => {
                     self.sel_set = self
                         .view
                         .nodes
@@ -207,13 +206,13 @@ impl OctansApp {
                         .collect();
                     self.selected = None;
                 }
-                KeyAction::DeselectAll if !fullscreen => {
+                KeyAction::DeselectAll => {
                     self.sel_set.clear();
                     self.selected = None;
                     self.body_sel = None;
                 }
-                KeyAction::FitView if !fullscreen => self.fit_view(),
-                KeyAction::ToggleCollapse if !fullscreen => {
+                KeyAction::FitView => self.fit_view(),
+                KeyAction::ToggleCollapse => {
                     // Composite → collapse the container; plain node → collapse to a header bar
                     // (Blender's H), hiding unconnected sockets, for the whole selection.
                     let targets: Vec<usize> = self.selection_ids();
@@ -228,7 +227,7 @@ impl OctansApp {
                     }
                     self.relayout();
                 }
-                KeyAction::TogglePreview if !fullscreen => {
+                KeyAction::TogglePreview => {
                     for id in self.selection_ids() {
                         if !self.previewed.remove(&id) {
                             self.previewed.insert(id);
@@ -237,23 +236,22 @@ impl OctansApp {
                 }
                 KeyAction::Find => self.show_find = true,
                 KeyAction::EnterGroup => {
-                    if fullscreen {
-                        self.expanded = None;
-                        self.fs_wire = None;
-                    } else if let Some(sel) = self.selected {
-                        if self.composite_branches.contains_key(&sel.0) {
-                            self.expanded = Some(sel.0);
-                            self.branch_tab = 0;
+                    // Tab: descend into the selected composite, or climb out one level.
+                    match self.selected {
+                        Some(sel) if self.composite_branches.contains_key(&sel.0) => {
+                            self.enter_request = Some(sel.0);
                         }
+                        _ if !self.edit_stack.is_empty() => self.pop_level(),
+                        _ => {}
                     }
                 }
                 KeyAction::TogglePanel => self.show_right_panel = !self.show_right_panel,
-                KeyAction::ToggleMute if !fullscreen => self.toggle_mute_selected(),
-                KeyAction::MakeLinks if !fullscreen => self.make_links_selected(),
-                KeyAction::FrameSelected if !fullscreen => self.frame_selected(),
-                KeyAction::GroupSelected if !fullscreen => self.capture_selection(),
-                KeyAction::Copy if !fullscreen => self.copy_selection(),
-                KeyAction::Paste if !fullscreen => self.paste_clipboard(),
+                KeyAction::ToggleMute => self.toggle_mute_selected(),
+                KeyAction::MakeLinks => self.make_links_selected(),
+                KeyAction::FrameSelected => self.frame_selected(),
+                KeyAction::GroupSelected => self.capture_selection(),
+                KeyAction::Copy => self.copy_selection(),
+                KeyAction::Paste => self.paste_clipboard(),
                 KeyAction::TogglePlay => {
                     self.run = if self.run == RunState::Playing {
                         RunState::Stopped
@@ -263,7 +261,6 @@ impl OctansApp {
                 }
                 KeyAction::Undo => self.undo(),
                 KeyAction::Redo => self.redo(),
-                _ => {}
             }
         }
     }

@@ -203,9 +203,12 @@ impl OctansApp {
                 crate::containers::kind_icon(&info.kind),
                 info.kind.replace('_', " ")
             ));
-            if ui.button("⛶").on_hover_text("open fullscreen").clicked() {
-                self.expanded = Some(sel.0);
-                self.branch_tab = 0;
+            if ui
+                .button("↳ edit")
+                .on_hover_text("enter this group/loop to edit its body (Tab)")
+                .clicked()
+            {
+                self.enter_request = Some(sel.0);
             }
             let is_collapsed = self.collapsed.contains(&sel.0);
             if ui

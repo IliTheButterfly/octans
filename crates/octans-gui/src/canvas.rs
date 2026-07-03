@@ -128,9 +128,7 @@ impl OctansApp {
         // Shift+A (Blender's add menu) over the canvas, or right-click empty space: open the
         // searchable add-menu at the cursor; the node lands where you clicked.
         let shift_a = ui.input(|i| i.modifiers.shift && i.key_pressed(egui::Key::A));
-        if ((resp.secondary_clicked() && !ctrl) || (resp.hovered() && shift_a))
-            && self.expanded.is_none()
-        {
+        if (resp.secondary_clicked() && !ctrl) || (resp.hovered() && shift_a) {
             if let Some(ptr) = resp
                 .hover_pos()
                 .or_else(|| ui.input(|i| i.pointer.hover_pos()))
@@ -146,17 +144,20 @@ impl OctansApp {
             self.last_cursor_world =
                 ((ptr - origin - self.camera.pan) / self.camera.zoom).to_pos2();
         }
-        // Esc: close the add-menu / clear the selection (Blender-style).
-        if ui.input(|i| i.key_pressed(egui::Key::Escape)) && self.expanded.is_none() {
+        // Esc: close the add-menu, clear the selection, or (if nothing to dismiss and we're
+        // inside a group) climb out one level.
+        if ui.input(|i| i.key_pressed(egui::Key::Escape)) {
             if self.add_menu_at.is_some() {
                 self.add_menu_at = None;
                 self.pending_wire = None; // don't leak a link-drag into the next add
             } else if self.body_sel.is_some() {
                 self.body_sel = None;
                 self.body_param_edit = None;
-            } else {
+            } else if self.selected.is_some() || !self.sel_set.is_empty() {
                 self.selected = None;
                 self.sel_set.clear();
+            } else if !self.edit_stack.is_empty() {
+                self.pop_level();
             }
         }
 
@@ -891,9 +892,9 @@ impl OctansApp {
                 painter.text(
                     btn.center(),
                     Align2::CENTER_CENTER,
-                    "⛶",
-                    FontId::proportional((11.0 * zoom).max(8.0)),
-                    Color32::from_gray(200),
+                    "↳",
+                    FontId::proportional((13.0 * zoom).max(9.0)),
+                    Color32::from_gray(210),
                 );
                 let bresp = ui.interact(
                     btn,
@@ -903,6 +904,7 @@ impl OctansApp {
                 if bresp.clicked() {
                     expand = Some(vn.id.0);
                 }
+                bresp.on_hover_text("enter this group/loop to edit its body (Tab)");
                 // ▾/▸ collapse toggle: a container ↔ a plain node.
                 let is_collapsed = self.collapsed.contains(&vn.id.0);
                 let cbtn = egui::Rect::from_center_size(
@@ -1032,8 +1034,8 @@ impl OctansApp {
         }
 
         if let Some(id) = expand {
-            self.expanded = Some(id);
-            self.branch_tab = 0;
+            // Enter (Tab into) the composite — recurse the whole editing view into its body.
+            self.enter_request = Some(id);
         }
         // Container interactions: branch-tab switch and collapse both change the box size.
         if let Some((id, i)) = tab_click {
