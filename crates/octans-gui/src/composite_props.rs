@@ -1084,8 +1084,9 @@ mod container_tests {
                 .nodes
                 .len()
         };
-        assert_eq!(body_len(&app, &case0), 1, "each seeded with one reroute");
-        assert_eq!(body_len(&app, &case1), 1);
+        // Each seeded with just its Group Input + Group Output nodes (empty middle).
+        assert_eq!(body_len(&app, &case0), 2, "gi + go only");
+        assert_eq!(body_len(&app, &case1), 2);
 
         // Enter case 0, add a node, leave — case 0 grows, case 1 is untouched.
         app.branch_tab_of.insert(id, 0);
@@ -1093,8 +1094,12 @@ mod container_tests {
         app.add_node_from_catalog("octans.math.value")
             .expect("added a node inside case 0");
         app.pop_level();
-        assert_eq!(body_len(&app, &case0), 2, "case 0 gained the node");
-        assert_eq!(body_len(&app, &case1), 1, "case 1 stayed empty");
+        assert_eq!(
+            body_len(&app, &case0),
+            3,
+            "case 0 gained the node (gi+go+value)"
+        );
+        assert_eq!(body_len(&app, &case1), 2, "case 1 stayed empty");
     }
 
     /// Adding a case to a switch whose cases are image→image (not the default f64) must build a

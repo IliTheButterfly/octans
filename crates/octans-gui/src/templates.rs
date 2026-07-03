@@ -296,18 +296,211 @@ impl OctansApp {
         facs
     }
 
-    /// Create a fresh, minimal PRIVATE body (one typed reroute, 1-in/1-out boundary) owned by a
-    /// container — auto-named, tracked in `private_bodies`, never surfaced as a reusable Group.
-    /// Returns its index in `self.templates`.
+    /// Rewrite a body so its interface is carried by first-class **Group Input / Group Output**
+    /// nodes (Blender's model): appends a `group_input` node whose ports are the body's inputs and
+    /// a `group_output` node whose ports are its outputs, wires the old boundary endpoints through
+    /// them, and re-points the boundaries at the new nodes. Idempotent (a body that already has
+    /// them is returned unchanged). This is what lets you wire/disconnect a zone's I/O as ordinary
+    /// nodes; the engine still injects/reads the same `(node, port)`, now the gi/go node.
+    pub(crate) fn ensure_group_io(&self, spec: &octans_core::BodySpec) -> octans_core::BodySpec {
+        use octans_core::{GROUP_INPUT_TYPE, GROUP_OUTPUT_TYPE};
+        if spec
+            .nodes
+            .iter()
+            .any(|n| n.type_id == GROUP_INPUT_TYPE || n.type_id == GROUP_OUTPUT_TYPE)
+        {
+            return spec.clone();
+        }
+        // Build inner nodes once to resolve each boundary's concrete type.
+        let built: Vec<Option<Box<dyn octans_core::Node>>> = spec
+            .nodes
+            .iter()
+            .map(|ns| self.node_registry.build(&ns.type_id, &ns.config))
+            .collect();
+        let ty_of = |node: usize, port: &str, is_input: bool| -> String {
+            built
+                .get(node)
+                .and_then(|o| o.as_ref())
+                .and_then(|n| {
+                    let ports = if is_input { n.inputs() } else { n.outputs() };
+                    ports.into_iter().find(|p| p.name == port)
+                })
+                .map(|p| p.ty.id.to_string())
+                .unwrap_or_else(|| "octans.f64".to_string())
+        };
+        let gi_ports: Vec<serde_json::Value> = spec
+            .inputs
+            .iter()
+            .map(|b| serde_json::json!({ "name": b.name, "elem": ty_of(b.node, &b.port, true) }))
+            .collect();
+        let go_ports: Vec<serde_json::Value> = spec
+            .outputs
+            .iter()
+            .map(|b| serde_json::json!({ "name": b.name, "elem": ty_of(b.node, &b.port, false) }))
+            .collect();
+        let (gi, go) = (spec.nodes.len(), spec.nodes.len() + 1);
+
+        let mut doc = serde_json::to_value(spec).unwrap();
+        let obj = doc.as_object_mut().unwrap();
+        let nodes = obj.get_mut("nodes").unwrap().as_array_mut().unwrap();
+        nodes
+            .push(serde_json::json!({ "type": GROUP_INPUT_TYPE, "config": { "ports": gi_ports } }));
+        nodes.push(
+            serde_json::json!({ "type": GROUP_OUTPUT_TYPE, "config": { "ports": go_ports } }),
+        );
+        let edges = obj
+            .entry("edges")
+            .or_insert_with(|| serde_json::json!([]))
+            .as_array_mut()
+            .unwrap();
+        for b in &spec.inputs {
+            edges.push(
+                serde_json::json!({ "from": gi, "from_port": b.name, "to": b.node, "to_port": b.port }),
+            );
+        }
+        for b in &spec.outputs {
+            edges.push(
+                serde_json::json!({ "from": b.node, "from_port": b.port, "to": go, "to_port": b.name }),
+            );
+        }
+        *obj.get_mut("inputs").unwrap() = serde_json::to_value(
+            spec.inputs
+                .iter()
+                .map(|b| serde_json::json!({ "name": b.name, "node": gi, "port": b.name }))
+                .collect::<Vec<_>>(),
+        )
+        .unwrap();
+        *obj.get_mut("outputs").unwrap() = serde_json::to_value(
+            spec.outputs
+                .iter()
+                .map(|b| serde_json::json!({ "name": b.name, "node": go, "port": b.name }))
+                .collect::<Vec<_>>(),
+        )
+        .unwrap();
+        serde_json::from_value(doc).expect("group-io body is valid")
+    }
+
+    /// The inverse of [`ensure_group_io`]: resolve each boundary through its Group I/O node back to
+    /// the real inner `(node, port)` it forwards to/from, then drop the gi/go nodes and re-index.
+    /// Used where the older boundary-endpoint form is needed (e.g. comparing a captured body to a
+    /// gi/go-form template). A boundary whose gi/go socket is unwired is dropped (no inner endpoint).
+    pub(crate) fn strip_group_io(&self, spec: &octans_core::BodySpec) -> octans_core::BodySpec {
+        use octans_core::{GROUP_INPUT_TYPE, GROUP_OUTPUT_TYPE};
+        let gio: Vec<usize> = spec
+            .nodes
+            .iter()
+            .enumerate()
+            .filter(|(_, n)| n.type_id == GROUP_INPUT_TYPE || n.type_id == GROUP_OUTPUT_TYPE)
+            .map(|(i, _)| i)
+            .collect();
+        if gio.is_empty() {
+            return spec.clone();
+        }
+        // Resolve an input boundary (gi, port) → first inner consumer of that gi output.
+        let resolve_in = |node: usize, port: &str| -> Option<(usize, String)> {
+            spec.edges
+                .iter()
+                .find(|e| e.from == node && e.from_port == port)
+                .map(|e| (e.to, e.to_port.clone()))
+        };
+        // Resolve an output boundary (go, port) → the inner source feeding that go input.
+        let resolve_out = |node: usize, port: &str| -> Option<(usize, String)> {
+            spec.edges
+                .iter()
+                .find(|e| e.to == node && e.to_port == port)
+                .map(|e| (e.from, e.from_port.clone()))
+        };
+        // New node list = everything except gi/go, with an old→new index remap.
+        let mut remap = std::collections::HashMap::new();
+        let mut nodes = Vec::new();
+        for (i, n) in spec.nodes.iter().enumerate() {
+            if gio.contains(&i) {
+                continue;
+            }
+            remap.insert(i, nodes.len());
+            nodes.push(n.clone());
+        }
+        let inputs: Vec<_> = spec
+            .inputs
+            .iter()
+            .filter_map(|b| {
+                let (n, p) = resolve_in(b.node, &b.port)?;
+                Some(octans_core::BoundarySpec {
+                    name: b.name.clone(),
+                    node: *remap.get(&n)?,
+                    port: p,
+                })
+            })
+            .collect();
+        let outputs: Vec<_> = spec
+            .outputs
+            .iter()
+            .filter_map(|b| {
+                let (n, p) = resolve_out(b.node, &b.port)?;
+                Some(octans_core::BoundarySpec {
+                    name: b.name.clone(),
+                    node: *remap.get(&n)?,
+                    port: p,
+                })
+            })
+            .collect();
+        let edges: Vec<_> = spec
+            .edges
+            .iter()
+            .filter(|e| !gio.contains(&e.from) && !gio.contains(&e.to))
+            .filter_map(|e| {
+                Some(octans_core::EdgeSpec {
+                    from: *remap.get(&e.from)?,
+                    from_port: e.from_port.clone(),
+                    to: *remap.get(&e.to)?,
+                    to_port: e.to_port.clone(),
+                })
+            })
+            .collect();
+        let defaults: Vec<_> = spec
+            .defaults
+            .iter()
+            .filter_map(|d| {
+                Some(octans_core::DefaultSpec {
+                    node: *remap.get(&d.node)?,
+                    port: d.port.clone(),
+                    value: d.value.clone(),
+                })
+            })
+            .collect();
+        octans_core::BodySpec {
+            nodes,
+            edges,
+            inputs,
+            outputs,
+            defaults,
+        }
+    }
+
+    /// Convert every template to the Group I/O form (idempotent). Run on scene build / load so the
+    /// editor always sees zone interfaces as real nodes.
+    pub(crate) fn migrate_templates_to_group_io(&mut self) {
+        let converted: Vec<(String, octans_core::BodySpec)> = self
+            .templates
+            .iter()
+            .map(|(n, s)| (n.clone(), self.ensure_group_io(s)))
+            .collect();
+        self.templates = converted;
+    }
+
+    /// Create a fresh, minimal PRIVATE body: a Group Input → Group Output passthrough (1-in/1-out
+    /// `value`). Auto-named, tracked in `private_bodies`, never surfaced as a reusable Group.
     pub(crate) fn fresh_zone_body(&mut self) -> usize {
         self.template_counter += 1;
-        // A leading `·` marks the name as a private zone body; the Groups UI filters these out.
         let name = format!("·zone{}", self.template_counter);
         let spec: octans_core::BodySpec = serde_json::from_value(serde_json::json!({
-            "nodes": [ { "type": "octans.core.reroute", "config": { "elem": "octans.f64" } } ],
-            "edges": [],
-            "inputs":  [ { "name": "value", "node": 0, "port": "in" } ],
-            "outputs": [ { "name": "value", "node": 0, "port": "out" } ],
+            "nodes": [
+                { "type": "octans.core.group_input",  "config": { "ports": [{ "name": "value", "elem": "octans.f64" }] } },
+                { "type": "octans.core.group_output", "config": { "ports": [{ "name": "value", "elem": "octans.f64" }] } },
+            ],
+            "edges": [ { "from": 0, "from_port": "value", "to": 1, "to_port": "value" } ],
+            "inputs":  [ { "name": "value", "node": 0, "port": "value" } ],
+            "outputs": [ { "name": "value", "node": 1, "port": "value" } ],
         }))
         .expect("blank body is valid");
         self.private_bodies.insert(name.clone());
@@ -315,51 +508,41 @@ impl OctansApp {
         self.templates.len() - 1
     }
 
-    /// Build a fresh PRIVATE body whose boundary signature MATCHES container `id`'s existing cases
-    /// — its (non-`select`) input ports and its output ports become typed passthrough reroutes, so
-    /// a NEW switch/strategy case is valid (same signature the builder requires) yet effectively
-    /// empty: each output that has a same-typed input passes it through, the rest default. You
-    /// then enter it and rewire freely. Returns the new body's template index, or `None` if the
-    /// container node is gone. This is why "add case" doesn't panic on an image→image switch.
+    /// Build a fresh PRIVATE body whose boundary signature MATCHES container `id`'s existing cases:
+    /// a Group Input carrying the switch's (non-`select`) inputs and a Group Output carrying its
+    /// outputs, with the middle left EMPTY — you enter it and wire the gi/go sockets up. Returns
+    /// the new body's template index, or `None` if the container node is gone.
     pub(crate) fn matching_case_body(&mut self, id: usize) -> Option<usize> {
         let node = self.graph.node(octans_core::NodeId(id))?;
         let control: std::collections::HashSet<&str> =
             node.control_ports().iter().copied().collect();
-        let ins: Vec<(String, String)> = node
+        let gi_ports: Vec<serde_json::Value> = node
             .inputs()
             .into_iter()
             .filter(|p| !control.contains(p.name))
-            .map(|p| (p.name.to_string(), p.ty.id.to_string()))
+            .map(|p| serde_json::json!({ "name": p.name, "elem": p.ty.id }))
             .collect();
-        let outs: Vec<(String, String)> = node
+        let go_ports: Vec<serde_json::Value> = node
             .outputs()
             .into_iter()
-            .map(|p| (p.name.to_string(), p.ty.id.to_string()))
+            .map(|p| serde_json::json!({ "name": p.name, "elem": p.ty.id }))
             .collect();
-
-        // Node 0..ins.len() = input reroute dots (the zone's Group-Input sockets); then one output
-        // reroute dot per output boundary (the Group-Output sockets). The middle is left EMPTY —
-        // no auto-passthrough — so you have full control: enter the case and wire the dots up. An
-        // unwired output dot just carries its type's default until you connect something.
-        let mut nodes: Vec<serde_json::Value> = Vec::new();
-        for (_, tid) in ins.iter().chain(outs.iter()) {
-            nodes.push(serde_json::json!({
-                "type": "octans.core.reroute", "config": { "elem": tid }
-            }));
-        }
-        let edges: Vec<serde_json::Value> = Vec::new();
-        let inputs: Vec<serde_json::Value> = ins
+        let inputs: Vec<serde_json::Value> = gi_ports
             .iter()
-            .enumerate()
-            .map(|(i, (n, _))| serde_json::json!({ "name": n, "node": i, "port": "in" }))
+            .map(|p| serde_json::json!({ "name": p["name"], "node": 0, "port": p["name"] }))
             .collect();
-        let outputs: Vec<serde_json::Value> = outs
+        let outputs: Vec<serde_json::Value> = go_ports
             .iter()
-            .enumerate()
-            .map(|(o, (n, _))| serde_json::json!({ "name": n, "node": ins.len() + o, "port": "out" }))
+            .map(|p| serde_json::json!({ "name": p["name"], "node": 1, "port": p["name"] }))
             .collect();
         let spec: octans_core::BodySpec = serde_json::from_value(serde_json::json!({
-            "nodes": nodes, "edges": edges, "inputs": inputs, "outputs": outputs,
+            "nodes": [
+                { "type": "octans.core.group_input",  "config": { "ports": gi_ports } },
+                { "type": "octans.core.group_output", "config": { "ports": go_ports } },
+            ],
+            "edges": [],
+            "inputs": inputs,
+            "outputs": outputs,
         }))
         .ok()?;
 

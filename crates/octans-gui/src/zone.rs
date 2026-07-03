@@ -237,8 +237,15 @@ impl OctansApp {
         // keep old names (so the composite's ports don't get renamed, orphaning its graph
         // edges), and re-add old boundaries the fresh capture can't discover — e.g. an output
         // that's also consumed inside the body, or an input that's now socketed. Only endpoints
-        // whose node slot still holds the same node type are trusted.
-        if let Some((_, old)) = self.templates.iter().find(|(n, _)| *n == name) {
+        // whose node slot still holds the same node type are trusted. The stored template is in
+        // Group I/O form; strip it back to raw inner endpoints so it lines up with the fresh
+        // capture (which has no gi/go nodes).
+        let old_stripped = self
+            .templates
+            .iter()
+            .find(|(n, _)| *n == name)
+            .map(|(_, s)| self.strip_group_io(s));
+        if let Some(old) = old_stripped.as_ref() {
             let same_node = |i: usize| {
                 old.nodes.get(i).map(|n| &n.type_id) == spec.nodes.get(i).map(|n| &n.type_id)
             };
@@ -283,6 +290,8 @@ impl OctansApp {
                 }
             }
         }
+        // Keep the template in Group I/O form so entering it still shows first-class in/out nodes.
+        let spec = self.ensure_group_io(&spec);
         if self.set_template_undoable(&name, spec, false) {
             self.io_status = Some(format!("zone `{name}` synced"));
         }

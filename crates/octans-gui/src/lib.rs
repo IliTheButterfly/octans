@@ -395,6 +395,8 @@ impl OctansApp {
     /// headless tests.
     pub fn from_scene(kind: SceneKind) -> Self {
         let mut app = Self::from_scene_inner(kind);
+        // Zone interfaces become first-class Group I/O nodes (edited like any node).
+        app.migrate_templates_to_group_io();
         // Composites claim their container size (demo scenes arrive with boxes visible).
         app.relayout();
         app
@@ -661,6 +663,7 @@ impl OctansApp {
                     }
                 }
                 self.templates = templates;
+                self.migrate_templates_to_group_io();
                 self.template_counter = self.templates.len();
                 self.private_bodies = doc
                     .get("private_bodies")
@@ -1097,6 +1100,7 @@ impl OctansApp {
         self.strategies = scene.strategies;
         self.templates = scene.templates;
         self.private_bodies.clear();
+        self.migrate_templates_to_group_io();
         self.group_frames = scene.frames;
         self.composite_branches = scene.composites;
         self.template_counter = self.templates.len();
