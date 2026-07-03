@@ -438,11 +438,24 @@ impl OctansApp {
         let Some(level) = self.edit_stack.last_mut() else {
             return;
         };
+        let count = if is_input {
+            level.orig_inputs.len()
+        } else {
+            level.orig_outputs.len()
+        };
         let boxes = if is_input {
             &mut level.in_boxes
         } else {
             &mut level.out_boxes
         };
+        // Preserve the invariant "every boundary index lives in exactly one box": if boxes were
+        // never initialized (e.g. just restacked), seed one stacked box holding all ports first.
+        if boxes.is_empty() {
+            boxes.push(IfaceBox {
+                pos: egui::pos2(0.0, 0.0),
+                ports: (0..count).collect(),
+            });
+        }
         // remove it from whatever box holds it
         let mut pos = egui::pos2(0.0, 0.0);
         for bx in boxes.iter_mut() {
@@ -994,6 +1007,22 @@ mod iface_tests {
             app.edit_stack.last().unwrap().in_boxes.is_empty(),
             "restack cleared the boxes for lazy re-init"
         );
+
+        // Splitting straight from the empty (restacked) state must not orphan the other ports:
+        // it seeds a full stack first, then peels port 1 off.
+        app.split_iface_port(true, 1);
+        let level = app.edit_stack.last().unwrap();
+        let all: std::collections::HashSet<usize> = level
+            .in_boxes
+            .iter()
+            .flat_map(|b| b.ports.iter().copied())
+            .collect();
+        assert_eq!(
+            all,
+            (0..n_in).collect(),
+            "every boundary still lives in some box after split-from-empty"
+        );
+        assert!(level.in_boxes.iter().any(|b| b.ports == vec![1]));
     }
 
     /// Removing a boundary re-indexes the interface boxes: the removed port drops out and every
