@@ -633,7 +633,36 @@ impl OctansApp {
 mod tests {
     use super::*;
     use crate::scene::SceneKind;
-    use octans_core::TOMBSTONE_TYPE;
+    use octans_core::{NodeId, TOMBSTONE_TYPE};
+
+    /// After tidy, a structural edit (disconnecting a wire) must NOT re-flow the layout — tidy
+    /// pins its result so nodes don't jump when the edge-driven auto-layout would otherwise change.
+    #[test]
+    fn tidy_pins_positions_against_disconnect() {
+        let mut app = OctansApp::from_scene(SceneKind::Diagnostics);
+        app.tidy_layout();
+        let before: Vec<(usize, f32, f32)> = app
+            .view
+            .nodes
+            .iter()
+            .filter(|v| !v.dead)
+            .map(|v| {
+                let m = app.layout.rects[v.id.0].min;
+                (v.id.0, m.x, m.y)
+            })
+            .collect();
+        // cam#0 → threshold#1 (port "image"); disconnecting it changes the depth layering.
+        app.disconnect_edit(NodeId(1), "image");
+        for (id, x, y) in before {
+            let m = app.layout.rects[id].min;
+            assert!(
+                (m.x - x).abs() < 0.01 && (m.y - y).abs() < 0.01,
+                "node {id} jumped from ({x},{y}) to ({},{})",
+                m.x,
+                m.y
+            );
+        }
+    }
 
     #[test]
     fn add_undo_redo_round_trips() {

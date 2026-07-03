@@ -113,10 +113,22 @@ impl OctansApp {
         self.camera.pan = egui::vec2(60.0, 60.0) - b.min.to_vec2() * zoom;
     }
 
-    /// Re-run the automatic layout, discarding manual positions (Blender-ish "tidy").
+    /// Re-run the automatic layout, discarding manual positions (Blender-ish "tidy"), then PIN the
+    /// result so later structural edits don't re-flow it. Auto-layout is edge-driven, so without
+    /// pinning, disconnecting a wire would recompute depth levels and make tidied nodes jump.
     pub(crate) fn tidy_layout(&mut self) {
         self.manual_pos.clear();
         self.relayout();
+        let pins: Vec<(usize, egui::Pos2)> = self
+            .view
+            .nodes
+            .iter()
+            .filter(|v| !v.dead)
+            .filter_map(|v| self.layout.rects.get(v.id.0).map(|r| (v.id.0, r.min)))
+            .collect();
+        for (id, pos) in pins {
+            self.manual_pos.insert(id, pos);
+        }
         self.fit_view();
     }
 }
