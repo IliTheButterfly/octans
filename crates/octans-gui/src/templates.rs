@@ -315,6 +315,68 @@ impl OctansApp {
         self.templates.len() - 1
     }
 
+    /// Build a fresh PRIVATE body whose boundary signature MATCHES container `id`'s existing cases
+    /// — its (non-`select`) input ports and its output ports become typed passthrough reroutes, so
+    /// a NEW switch/strategy case is valid (same signature the builder requires) yet effectively
+    /// empty: each output that has a same-typed input passes it through, the rest default. You
+    /// then enter it and rewire freely. Returns the new body's template index, or `None` if the
+    /// container node is gone. This is why "add case" doesn't panic on an image→image switch.
+    pub(crate) fn matching_case_body(&mut self, id: usize) -> Option<usize> {
+        let node = self.graph.node(octans_core::NodeId(id))?;
+        let control: std::collections::HashSet<&str> =
+            node.control_ports().iter().copied().collect();
+        let ins: Vec<(String, String)> = node
+            .inputs()
+            .into_iter()
+            .filter(|p| !control.contains(p.name))
+            .map(|p| (p.name.to_string(), p.ty.id.to_string()))
+            .collect();
+        let outs: Vec<(String, String)> = node
+            .outputs()
+            .into_iter()
+            .map(|p| (p.name.to_string(), p.ty.id.to_string()))
+            .collect();
+
+        // Node 0..ins.len() = input reroutes; then one output reroute per output boundary.
+        let mut nodes: Vec<serde_json::Value> = Vec::new();
+        for (_, tid) in ins.iter().chain(outs.iter()) {
+            nodes.push(serde_json::json!({
+                "type": "octans.core.reroute", "config": { "elem": tid }
+            }));
+        }
+        // Passthrough-wire each output from the first unused input of the same type.
+        let mut used = vec![false; ins.len()];
+        let mut edges: Vec<serde_json::Value> = Vec::new();
+        for (oi, (_, otid)) in outs.iter().enumerate() {
+            if let Some(ii) = (0..ins.len()).find(|&k| !used[k] && ins[k].1 == *otid) {
+                used[ii] = true;
+                edges.push(serde_json::json!({
+                    "from": ii, "from_port": "out", "to": ins.len() + oi, "to_port": "in"
+                }));
+            }
+        }
+        let inputs: Vec<serde_json::Value> = ins
+            .iter()
+            .enumerate()
+            .map(|(i, (n, _))| serde_json::json!({ "name": n, "node": i, "port": "in" }))
+            .collect();
+        let outputs: Vec<serde_json::Value> = outs
+            .iter()
+            .enumerate()
+            .map(|(o, (n, _))| serde_json::json!({ "name": n, "node": ins.len() + o, "port": "out" }))
+            .collect();
+        let spec: octans_core::BodySpec = serde_json::from_value(serde_json::json!({
+            "nodes": nodes, "edges": edges, "inputs": inputs, "outputs": outputs,
+        }))
+        .ok()?;
+
+        self.template_counter += 1;
+        let name = format!("·zone{}", self.template_counter);
+        self.private_bodies.insert(name.clone());
+        self.templates.push((name, spec));
+        Some(self.templates.len() - 1)
+    }
+
     /// Place a zone (loop/switch/group/…) with fresh, INDEPENDENT private bodies — one per branch
     /// for switches, one for loops/maps/groups. You then double-click/Tab in and add nodes
     /// directly; no template to create or pick. This is how containers exist on the fly.

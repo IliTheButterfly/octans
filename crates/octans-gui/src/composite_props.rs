@@ -313,17 +313,21 @@ impl OctansApp {
         {
             add_case = true;
         }
-        // A new case gets a fresh independent body (built to match the shared signature by the
-        // rebuild's same-signature guard — it starts from the same blank seed).
+        // A new case gets a fresh independent body whose boundary signature MATCHES the existing
+        // cases (a typed passthrough of the switch's own ports) — so the switch rebuilds instead
+        // of panicking on a signature mismatch. It's empty/editable; enter it to wire it up.
         if add_case {
-            let idx = self.fresh_zone_body();
-            let name = self.templates[idx].0.clone();
-            let mut a = info.clone();
-            a.branches.push(name);
-            if a.labels.len() < a.branches.len() {
-                a.labels.resize(a.branches.len(), String::new());
+            if let Some(idx) = self.matching_case_body(sel.0) {
+                let name = self.templates[idx].0.clone();
+                let mut a = info.clone();
+                a.branches.push(name);
+                if a.labels.len() < a.branches.len() {
+                    a.labels.resize(a.branches.len(), String::new());
+                }
+                after = Some(a);
+            } else {
+                self.edit_error = Some("couldn't build a matching empty case".into());
             }
-            after = Some(a);
         }
         if let Some(i) = enter_case {
             self.branch_tab_of.insert(sel.0, i);
@@ -1091,6 +1095,46 @@ mod container_tests {
         app.pop_level();
         assert_eq!(body_len(&app, &case0), 2, "case 0 gained the node");
         assert_eq!(body_len(&app, &case1), 1, "case 1 stayed empty");
+    }
+
+    /// Adding a case to a switch whose cases are image→image (not the default f64) must build a
+    /// signature-MATCHING empty body and rebuild — never panic on a boundary-signature mismatch.
+    #[test]
+    fn add_case_to_image_switch_matches_signature() {
+        let mut app = OctansApp::from_scene(SceneKind::Branches);
+        let id = *app
+            .composite_branches
+            .iter()
+            .find(|(_, i)| i.kind == "branch_switch")
+            .map(|(id, _)| id)
+            .expect("switch");
+        let sig = |app: &OctansApp, name: &str| -> (Vec<String>, Vec<String>) {
+            let s = &app.templates.iter().find(|(t, _)| t == name).unwrap().1;
+            (
+                s.inputs.iter().map(|b| b.name.clone()).collect(),
+                s.outputs.iter().map(|b| b.name.clone()).collect(),
+            )
+        };
+        let ref_sig = sig(&app, "invert_t");
+
+        // Mirror the "➕ add case" flow.
+        let idx = app.matching_case_body(id).expect("matching body");
+        let new_name = app.templates[idx].0.clone();
+        let mut after = app.composite_branches[&id].clone();
+        after.branches.push(new_name.clone());
+        app.apply_composite_edit(id, after);
+
+        assert!(
+            app.edit_error.is_none(),
+            "switch rebuilt cleanly: {:?}",
+            app.edit_error
+        );
+        assert_eq!(app.composite_branches[&id].branches.len(), 3, "case added");
+        assert_eq!(
+            sig(&app, &new_name),
+            ref_sig,
+            "new case shares the switch's boundary signature"
+        );
     }
 
     /// The Math node exposes exactly the operands its op uses (Blender behavior): `floor` is
