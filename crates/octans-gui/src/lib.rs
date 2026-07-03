@@ -317,6 +317,8 @@ pub struct OctansApp {
     /// A node drag in progress: `(grabbed node, [(member, its before-position)])`. When the
     /// grabbed node is part of a multi-selection, every selected node moves together.
     pub(crate) drag_start: Option<DragGroup>,
+    /// A group-frame header drag in progress (moves all the frame's members together).
+    pub(crate) frame_drag: Option<FrameDrag>,
     /// A wire dropped in empty space, awaiting the add-menu's node choice (link-drag-search).
     pub(crate) pending_wire: Option<PendingWire>,
     /// Box-select anchor (screen space) while a Shift-drag rectangle is active.
@@ -346,6 +348,8 @@ pub struct OctansApp {
 
 /// A drag in progress: the grabbed node id + every moving member with its pre-drag position.
 pub(crate) type DragGroup = (usize, Vec<(usize, Option<(f32, f32)>)>);
+/// A group-frame drag in progress: `(frame name, [(member, its before-position)])`.
+pub(crate) type FrameDrag = (String, Vec<(usize, Option<(f32, f32)>)>);
 
 /// A wire drag released in empty canvas — the pending endpoint the add-menu will auto-connect to
 /// (link-drag-search). Carries the port's type so the menu can filter to compatible nodes.
@@ -448,6 +452,7 @@ impl OctansApp {
             undo_stack: Vec::new(),
             redo_stack: Vec::new(),
             drag_start: None,
+            frame_drag: None,
             pending_wire: None,
             box_sel: None,
             clipboard: None,

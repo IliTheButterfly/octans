@@ -223,37 +223,52 @@ impl OctansApp {
             }
         }
 
-        // Group frames (behind everything): a labeled translucent box around each template
-        // instantiation's surviving members — the "you can see the groups" layer.
+        // Group frames (behind everything): a labeled box around each template instantiation's
+        // surviving members — the "you can see the groups" layer. The tint goes on the MEMBER
+        // nodes themselves (below, in the node loop), NOT on the whole bounding rect — so an
+        // unrelated node that merely floats over the frame doesn't get painted as if it belonged.
+        // The header strip is a drag handle: grab it to move the whole zone (all members).
+        let mut frame_members: HashSet<usize> = HashSet::new();
+        let mut frame_headers: Vec<(String, egui::Rect, Vec<usize>)> = Vec::new();
         for (name, members) in &self.group_frames {
             let mut bounds: Option<egui::Rect> = None;
+            let mut live: Vec<usize> = Vec::new();
             for &m in members {
                 if self.view.nodes.get(m).map(|n| n.dead).unwrap_or(true) {
                     continue;
                 }
+                live.push(m);
+                frame_members.insert(m);
                 let r = self.layout.rects[m];
                 bounds = Some(bounds.map_or(r, |b| b.union(r)));
             }
             let Some(b) = bounds else { continue };
             let r = cam.to_screen_rect(b.expand(14.0), origin);
-            painter.rect_filled(
-                r,
-                CornerRadius::same(8),
-                Color32::from_rgba_unmultiplied(90, 130, 200, 14),
-            );
             painter.rect_stroke(
                 r,
                 CornerRadius::same(8),
                 Stroke::new(1.0, Color32::from_rgba_unmultiplied(120, 160, 220, 90)),
                 StrokeKind::Inside,
             );
+            // Header strip above the members (Blender's frame title bar) — the grab handle.
+            let hdr_h = (16.0 * zoom).max(11.0);
+            let hdr = egui::Rect::from_min_size(
+                r.min - egui::vec2(0.0, hdr_h),
+                egui::vec2(r.width(), hdr_h),
+            );
+            painter.rect_filled(
+                hdr,
+                CornerRadius::same(4),
+                Color32::from_rgba_unmultiplied(70, 100, 155, 120),
+            );
             painter.text(
-                r.min + egui::vec2(6.0, 2.0),
+                hdr.min + egui::vec2(6.0, 1.0),
                 Align2::LEFT_TOP,
                 format!("⬛ {name}"),
                 FontId::monospace((10.0 * zoom).max(7.0)),
-                Color32::from_rgba_unmultiplied(150, 185, 235, 200),
+                Color32::from_rgba_unmultiplied(200, 220, 250, 230),
             );
+            frame_headers.push((name.clone(), hdr, live));
         }
 
         // Feedback (z⁻¹) arcs: writer → reader, dashed purple — the loop you can see.
@@ -362,6 +377,11 @@ impl OctansApp {
                 Color32::from_rgba_unmultiplied(0, 0, 0, 70),
             );
             painter.rect_filled(r, radius, node_fill(vn.id, &self.last_tick));
+            // Zone membership: a slight overlay marks nodes that belong to a group frame (only
+            // real members — a node that merely overlaps the frame's bounds is left untinted).
+            if frame_members.contains(&vn.id.0) {
+                painter.rect_filled(r, radius, Color32::from_rgba_unmultiplied(90, 130, 200, 30));
+            }
             let stroke = if crit_nodes.contains(&vn.id.0) {
                 Stroke::new(2.5, gold)
             } else {
@@ -449,6 +469,16 @@ impl OctansApp {
                 let live = self.live_branch(vn.id.0);
                 let tab_font = FontId::monospace((10.0 * zoom).max(7.0));
                 let tab_h_s = (crate::containers::TAB_H * zoom - 4.0).max(10.0);
+                // A distinct strip directly under the title holds the branch tabs (Blender's
+                // node header tabs) — one tab per case/branch, so branch switches read clearly.
+                let strip = egui::Rect::from_min_max(
+                    cam.to_screen(pos2(wr.left(), wr.top() + TITLE_H), origin),
+                    cam.to_screen(
+                        pos2(wr.right(), wr.top() + TITLE_H + crate::containers::TAB_H),
+                        origin,
+                    ),
+                );
+                painter.rect_filled(strip, CornerRadius::same(0), Color32::from_gray(38));
                 let mut tx = cam.to_screen(pos2(wr.left() + 6.0, wr.top() + TITLE_H + 2.0), origin);
                 for (i, name) in cd.branches.iter().enumerate() {
                     let label = if live == Some(i) {
@@ -756,8 +786,12 @@ impl OctansApp {
                 // Unconnected primitive sockets get an INLINE editor (Blender edits the constant
                 // at the point of use); everything else shows a label. Gated on zoom so the
                 // widget stays legible.
+                // Containers render a read-only body PREVIEW; an inline editor there would both
+                // be meaningless and (via egui's "help hit the small widget" rule) steal drags
+                // meant for moving the container. Edit those on the composite's own inputs.
                 let inline = !wired
                     && zoom >= 0.6
+                    && !self.containers.contains_key(&vn.id.0)
                     && crate::inspector::socket_val(self, vn.id, &p.name, p.ty_id).is_some();
                 if inline {
                     let val = crate::inspector::socket_val(self, vn.id, &p.name, p.ty_id).unwrap();
@@ -1178,6 +1212,58 @@ impl OctansApp {
                     }
                 }
             }
+        }
+
+        // Group-frame dragging: grab a frame's header strip to move the WHOLE zone (all its
+        // members) at once, recorded as one undo step. The header sits above the members, so it
+        // never competes with dragging an individual node.
+        for (name, hdr, members) in &frame_headers {
+            let fresp = ui.interact(
+                *hdr,
+                egui::Id::new(("frame", name)),
+                egui::Sense::click_and_drag(),
+            );
+            if fresp.drag_started() {
+                let before = members
+                    .iter()
+                    .map(|&m| (m, self.manual_pos.get(&m).map(|p| (p.x, p.y))))
+                    .collect();
+                self.frame_drag = Some((name.clone(), before));
+            }
+            if fresp.dragged() {
+                let d = fresp.drag_delta() / zoom;
+                for &m in members {
+                    if let Some(r) = self.layout.rects.get(m) {
+                        let pos = r.min + d;
+                        let size = r.size();
+                        self.manual_pos.insert(m, pos);
+                        self.layout.rects[m] = egui::Rect::from_min_size(pos, size);
+                    }
+                }
+            }
+            if fresp.drag_stopped() {
+                if let Some((_, before)) = self.frame_drag.take() {
+                    let moves: Vec<crate::history::EditAction> = before
+                        .iter()
+                        .filter_map(|&(m, b)| {
+                            let after = self.layout.rects.get(m)?.min;
+                            (b != Some((after.x, after.y))).then_some(
+                                crate::history::EditAction::MoveNode {
+                                    id: m,
+                                    before: b,
+                                    after: (after.x, after.y),
+                                },
+                            )
+                        })
+                        .collect();
+                    match moves.len() {
+                        0 => {}
+                        1 => self.push_edit(moves.into_iter().next().unwrap()),
+                        _ => self.push_edit(crate::history::EditAction::Compound(moves)),
+                    }
+                }
+            }
+            fresp.on_hover_text("drag to move this whole group");
         }
 
         // --- wiring: drag an output pin onto an input pin to connect; right-click an input to
