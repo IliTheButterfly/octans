@@ -192,7 +192,19 @@ impl OctansApp {
                 ContainerDraw {
                     kind: info.kind.clone(),
                     labels: (0..info.branches.len())
-                        .map(|i| info.label_for(i).to_string())
+                        .map(|i| {
+                            // Explicit label wins; else show the template name only for real
+                            // Groups — a private zone body's auto-name (`·zone7`) shows as blank
+                            // (the tab falls back to its selector value like `0` / `true`).
+                            let explicit = info.labels.get(i).filter(|s| !s.is_empty());
+                            match explicit {
+                                Some(s) => s.clone(),
+                                None if self.private_bodies.contains(&info.branches[i]) => {
+                                    String::new()
+                                }
+                                None => info.branches[i].clone(),
+                            }
+                        })
                         .collect(),
                     branches: info.branches.clone(),
                     tab,

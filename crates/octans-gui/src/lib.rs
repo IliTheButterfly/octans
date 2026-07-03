@@ -288,6 +288,10 @@ pub struct OctansApp {
     // structural editing: selection set + data-defined group templates
     pub(crate) sel_set: HashSet<usize>,
     pub(crate) templates: Vec<(String, BodySpec)>,
+    /// Bodies that belong PRIVATELY to a container (a loop/switch case) — auto-created, edited
+    /// in-place by entering the zone, and never surfaced as reusable Group templates. Only real
+    /// Groups appear in the templates UI; these are an implementation detail of the zone.
+    pub(crate) private_bodies: HashSet<String>,
     /// Visible group frames: template name + the member node ids of one instantiation.
     pub(crate) group_frames: Vec<(String, Vec<usize>)>,
     /// Which templates back a composite node (map/loop/strategy/branch_switch), for the tab view.
@@ -428,6 +432,7 @@ impl OctansApp {
             composite_branches: scene.composites,
             template_counter: scene.templates.len(),
             templates: scene.templates,
+            private_bodies: HashSet::new(),
             tune_results: HashMap::new(),
             tune_warmup: 2,
             tune_trials: 5,
@@ -547,6 +552,7 @@ impl OctansApp {
             "graph": spec,
             "layout": layout,
             "templates": self.templates,
+            "private_bodies": self.private_bodies,
             "frames": self.group_frames,
             "composites": self.composite_branches,
             "collapsed": self.collapsed,
@@ -651,6 +657,10 @@ impl OctansApp {
                 }
                 self.templates = templates;
                 self.template_counter = self.templates.len();
+                self.private_bodies = doc
+                    .get("private_bodies")
+                    .and_then(|t| serde_json::from_value(t.clone()).ok())
+                    .unwrap_or_default();
                 self.group_frames = doc
                     .get("frames")
                     .and_then(|t| serde_json::from_value(t.clone()).ok())
@@ -1064,6 +1074,7 @@ impl OctansApp {
         self.compile_error = None;
         self.strategies = scene.strategies;
         self.templates = scene.templates;
+        self.private_bodies.clear();
         self.group_frames = scene.frames;
         self.composite_branches = scene.composites;
         self.template_counter = self.templates.len();

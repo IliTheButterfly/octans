@@ -296,12 +296,13 @@ impl OctansApp {
         facs
     }
 
-    /// Create a fresh, minimal template (one typed reroute, 1-in/1-out boundary) and place a
-    /// composite of `kind` over it — how loops/switches/groups exist BEFORE any template does.
-    /// Open it (⛶/Tab) or drop nodes into it to build the body.
-    pub fn add_blank_zone(&mut self, kind: &str) {
+    /// Create a fresh, minimal PRIVATE body (one typed reroute, 1-in/1-out boundary) owned by a
+    /// container — auto-named, tracked in `private_bodies`, never surfaced as a reusable Group.
+    /// Returns its index in `self.templates`.
+    pub(crate) fn fresh_zone_body(&mut self) -> usize {
         self.template_counter += 1;
-        let name = format!("group{}", self.template_counter);
+        // A leading `·` marks the name as a private zone body; the Groups UI filters these out.
+        let name = format!("·zone{}", self.template_counter);
         let spec: octans_core::BodySpec = serde_json::from_value(serde_json::json!({
             "nodes": [ { "type": "octans.core.reroute", "config": { "elem": "octans.f64" } } ],
             "edges": [],
@@ -309,13 +310,33 @@ impl OctansApp {
             "outputs": [ { "name": "value", "node": 0, "port": "out" } ],
         }))
         .expect("blank body is valid");
+        self.private_bodies.insert(name.clone());
         self.templates.push((name, spec));
-        let idx = self.templates.len() - 1;
+        self.templates.len() - 1
+    }
+
+    /// Place a zone (loop/switch/group/…) with fresh, INDEPENDENT private bodies — one per branch
+    /// for switches, one for loops/maps/groups. You then double-click/Tab in and add nodes
+    /// directly; no template to create or pick. This is how containers exist on the fly.
+    pub fn add_blank_zone(&mut self, kind: &str) {
         match kind {
-            "branch_switch" => self.add_branch_switch(idx, idx),
-            "bool_switch" => self.add_bool_switch(idx, idx),
-            "strategy" => self.add_strategy(idx, idx),
-            k => self.add_composite(k, idx),
+            // Switches: each case is its OWN body so editing one never touches the others.
+            "branch_switch" => {
+                let (a, b) = (self.fresh_zone_body(), self.fresh_zone_body());
+                self.add_branch_switch(a, b);
+            }
+            "bool_switch" => {
+                let (a, b) = (self.fresh_zone_body(), self.fresh_zone_body());
+                self.add_bool_switch(a, b);
+            }
+            "strategy" => {
+                let (a, b) = (self.fresh_zone_body(), self.fresh_zone_body());
+                self.add_strategy(a, b);
+            }
+            k => {
+                let idx = self.fresh_zone_body();
+                self.add_composite(k, idx);
+            }
         }
     }
 
@@ -638,6 +659,10 @@ impl OctansApp {
         }
         let specs: Vec<(String, octans_core::BodySpec)> = self.templates.clone();
         for (i, (name, spec)) in specs.iter().enumerate() {
+            // Private zone bodies (a loop/switch case) aren't reusable Groups — hide them here.
+            if self.private_bodies.contains(name) {
+                continue;
+            }
             ui.horizontal(|ui| {
                 ui.strong(name);
                 ui.weak(format!(

@@ -498,12 +498,15 @@ impl OctansApp {
                 painter.rect_filled(strip, CornerRadius::same(0), Color32::from_gray(38));
                 let mut tx = cam.to_screen(pos2(wr.left() + 6.0, wr.top() + TITLE_H + 2.0), origin);
                 for i in 0..cd.branches.len() {
-                    let name = cd.labels.get(i).unwrap_or(&cd.branches[i]);
+                    let name = cd.labels.get(i).map(|s| s.as_str()).unwrap_or("");
                     // Tab reads "<select value>: <name>" — the selector value that picks this
                     // case. Boolean switches label 0/1 as false/true; loops/maps have no selector.
-                    let base = match branch_select_label(&cd.kind, i, cd.branches.len()) {
-                        Some(sel) => format!("{sel}: {name}"),
-                        None => name.clone(),
+                    // An un-named case shows just its selector value (e.g. `0`, `true`).
+                    let base = match (branch_select_label(&cd.kind, i, cd.branches.len()), name) {
+                        (Some(sel), "") => sel,
+                        (Some(sel), nm) => format!("{sel}: {nm}"),
+                        (None, "") => format!("case {i}"),
+                        (None, nm) => nm.to_string(),
                     };
                     let label = if live == Some(i) {
                         format!("● {base}")

@@ -197,7 +197,6 @@ impl OctansApp {
         let Some(info) = self.composite_branches.get(&sel.0).cloned() else {
             return;
         };
-        let names: Vec<String> = self.templates.iter().map(|(n, _)| n.clone()).collect();
         ui.horizontal(|ui| {
             ui.strong(format!(
                 "{} {}",
@@ -241,11 +240,15 @@ impl OctansApp {
             });
         }
 
-        // Branch list: swap any row's template; N-ary composites also add/remove/reorder.
+        // Cases: each is its OWN inline body you enter to edit — no template to pick. N-ary
+        // switches add/remove/reorder cases; a new case is a fresh, independent, empty body.
         let n_ary = matches!(info.kind.as_str(), "strategy" | "branch_switch");
-        ui.label(egui::RichText::new("branches").small().strong());
+        ui.label(egui::RichText::new("cases").small().strong());
+        ui.small("↳ edit to go inside and add nodes — each case is independent");
         let live = self.live_branch(sel.0);
-        for (i, b) in info.branches.iter().enumerate() {
+        let mut enter_case: Option<usize> = None;
+        let mut add_case = false;
+        for i in 0..info.branches.len() {
             ui.horizontal(|ui| {
                 if live == Some(i) {
                     ui.colored_label(Color32::from_rgb(140, 200, 140), "●")
@@ -258,11 +261,11 @@ impl OctansApp {
                     ui.monospace(format!("{sv}:"));
                 }
                 // Editable display name (Blender lets you name a Switch case).
-                let mut label = info.label_for(i).to_string();
+                let mut label = info.labels.get(i).cloned().unwrap_or_default();
                 if ui
                     .add(
                         egui::TextEdit::singleline(&mut label)
-                            .desired_width(90.0)
+                            .desired_width(84.0)
                             .hint_text("name"),
                     )
                     .on_hover_text("case name shown on the tab")
@@ -275,22 +278,12 @@ impl OctansApp {
                     a.labels[i] = label;
                     after = Some(a);
                 }
-                let mut pick = b.clone();
-                egui::ComboBox::from_id_salt(("branch-pick", sel.0, i))
-                    .selected_text(pick.clone())
-                    .show_ui(ui, |ui| {
-                        for name in &names {
-                            if ui.selectable_label(pick == *name, name).clicked() {
-                                pick = name.clone();
-                            }
-                        }
-                    })
-                    .response
-                    .on_hover_text("template backing this case");
-                if pick != *b {
-                    let mut a = info.clone();
-                    a.branches[i] = pick;
-                    after = Some(a);
+                if ui
+                    .small_button("↳ edit")
+                    .on_hover_text("go inside this case and add nodes")
+                    .clicked()
+                {
+                    enter_case = Some(i);
                 }
                 if n_ary {
                     if info.branches.len() > 1 && ui.small_button("✕").clicked() {
@@ -312,20 +305,29 @@ impl OctansApp {
                 }
             });
         }
-        if n_ary {
-            ui.horizontal(|ui| {
-                if ui
-                    .small_button("➕ add branch")
-                    .on_hover_text("append another case (same boundary signature)")
-                    .clicked()
-                {
-                    if let Some(first) = info.branches.first() {
-                        let mut a = info.clone();
-                        a.branches.push(first.clone());
-                        after = Some(a);
-                    }
-                }
-            });
+        if n_ary
+            && ui
+                .small_button("➕ add case")
+                .on_hover_text("append a new, empty case (its own body)")
+                .clicked()
+        {
+            add_case = true;
+        }
+        // A new case gets a fresh independent body (built to match the shared signature by the
+        // rebuild's same-signature guard — it starts from the same blank seed).
+        if add_case {
+            let idx = self.fresh_zone_body();
+            let name = self.templates[idx].0.clone();
+            let mut a = info.clone();
+            a.branches.push(name);
+            if a.labels.len() < a.branches.len() {
+                a.labels.resize(a.branches.len(), String::new());
+            }
+            after = Some(a);
+        }
+        if let Some(i) = enter_case {
+            self.branch_tab_of.insert(sel.0, i);
+            self.enter_request = Some(sel.0);
         }
         if let Some(a) = after {
             self.apply_composite_edit(sel.0, a);
@@ -1045,6 +1047,50 @@ mod container_tests {
         // Undo restores the un-labeled state.
         app.undo();
         assert_eq!(app.composite_branches[&id].label_for(0), info.branches[0]);
+    }
+
+    /// A blank branch switch places with two INDEPENDENT private bodies (no shared template, none
+    /// surfaced as a Group), and editing one case's body inline leaves the other untouched.
+    #[test]
+    fn blank_switch_cases_are_independent_private_bodies() {
+        let mut app = OctansApp::from_scene(SceneKind::Diagnostics);
+        app.add_blank_zone("branch_switch");
+        let (id, info) = app
+            .composite_branches
+            .iter()
+            .find(|(_, i)| i.kind == "branch_switch")
+            .map(|(id, i)| (*id, i.clone()))
+            .expect("branch switch placed");
+        assert_eq!(info.branches.len(), 2);
+        assert_ne!(
+            info.branches[0], info.branches[1],
+            "each case is its OWN body"
+        );
+        assert!(
+            info.branches.iter().all(|b| app.private_bodies.contains(b)),
+            "both cases are private zone bodies, not reusable Groups"
+        );
+        let (case0, case1) = (info.branches[0].clone(), info.branches[1].clone());
+        let body_len = |app: &OctansApp, n: &str| {
+            app.templates
+                .iter()
+                .find(|(t, _)| t == n)
+                .unwrap()
+                .1
+                .nodes
+                .len()
+        };
+        assert_eq!(body_len(&app, &case0), 1, "each seeded with one reroute");
+        assert_eq!(body_len(&app, &case1), 1);
+
+        // Enter case 0, add a node, leave — case 0 grows, case 1 is untouched.
+        app.branch_tab_of.insert(id, 0);
+        app.enter_composite(id);
+        app.add_node_from_catalog("octans.math.value")
+            .expect("added a node inside case 0");
+        app.pop_level();
+        assert_eq!(body_len(&app, &case0), 2, "case 0 gained the node");
+        assert_eq!(body_len(&app, &case1), 1, "case 1 stayed empty");
     }
 
     /// The Math node exposes exactly the operands its op uses (Blender behavior): `floor` is
