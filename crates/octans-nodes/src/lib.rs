@@ -145,6 +145,13 @@ pub fn register_std_factories(reg: &mut NodeRegistry) {
         );
         Box::new(Reroute::new_dyn(TypeSpec::scalar(elem)))
     });
+    // Group Input / Output: a zone's interface as first-class body nodes (echo passthroughs).
+    reg.register(octans_core::GROUP_INPUT_TYPE, |cfg| {
+        Box::new(octans_core::group_io::group_io_from_json(true, cfg))
+    });
+    reg.register(octans_core::GROUP_OUTPUT_TYPE, |cfg| {
+        Box::new(octans_core::group_io::group_io_from_json(false, cfg))
+    });
     // Diagnostics (generic over primitive element types).
     reg.register("octans.diag.log_fmt", |cfg| {
         Box::new(LogFmt::from_json(cfg))

@@ -20,6 +20,7 @@ pub mod control;
 pub mod gather;
 pub mod graph;
 pub mod group;
+pub mod group_io;
 pub mod group_node;
 pub mod interp;
 pub mod map;
@@ -43,6 +44,7 @@ pub use control::{
 pub use gather::{Gather, Scatter};
 pub use graph::{tombstone, ConnectError, EdgeView, Graph, NodeId, TOMBSTONE_TYPE};
 pub use group::{group, GroupBuilder, GroupInstance, GroupTemplate};
+pub use group_io::{GroupIo, GROUP_INPUT_TYPE, GROUP_OUTPUT_TYPE};
 pub use group_node::GroupNode;
 pub use interp::{CompileError, Fault, Mira, Tick, TuneConfig, TuneResult};
 pub use map::Map;
