@@ -427,3 +427,46 @@ mod align_tests {
         assert_eq!(OctansApp::snap_pos(pos2(23.0, 57.0)), pos2(20.0, 60.0));
     }
 }
+
+#[cfg(test)]
+mod splice_tests {
+    use crate::scene::SceneKind;
+    use crate::OctansApp;
+    use octans_core::NodeId;
+
+    /// Dropping a node on the cam→threshold wire splices it: cam→X and X→threshold, the direct
+    /// edge gone; one undo restores the original wire and removes the splice.
+    #[test]
+    fn splice_node_into_edge_rewires_and_undoes() {
+        let mut app = OctansApp::from_scene(SceneKind::Diagnostics);
+        let cam = NodeId(0);
+        let thr = NodeId(1);
+        assert!(app.graph.has_edge(cam, "frame", thr, "image"));
+        // an invert passes image→image, so it can sit on this wire
+        let inv = app.add_node_from_catalog("octans.image.invert").unwrap();
+        assert!(app.splice_node_into_edge(inv, cam, "frame", thr, "image"));
+
+        assert!(
+            !app.graph.has_edge(cam, "frame", thr, "image"),
+            "direct wire replaced"
+        );
+        assert!(
+            app.graph.edges().any(|e| e.from == cam && e.to == inv),
+            "cam→invert"
+        );
+        assert!(
+            app.graph.edges().any(|e| e.from == inv && e.to == thr),
+            "invert→threshold"
+        );
+
+        app.undo();
+        assert!(
+            app.graph.has_edge(cam, "frame", thr, "image"),
+            "original wire restored"
+        );
+        assert!(
+            !app.graph.edges().any(|e| e.from == inv && e.to == thr),
+            "splice removed"
+        );
+    }
+}

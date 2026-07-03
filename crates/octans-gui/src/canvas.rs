@@ -1084,6 +1084,10 @@ impl OctansApp {
                                 after: (after.x, after.y),
                             });
                         }
+                    } else if solo
+                        && self.try_splice_on_edge(id, center, origin, cam, &out_pin, &in_pin)
+                    {
+                        // Node dropped on a wire → spliced inline (records its own edit).
                     } else {
                         // Record each moved node's displacement as ONE compound undo step.
                         let moves: Vec<crate::history::EditAction> = before
@@ -1269,6 +1273,103 @@ impl OctansApp {
 }
 
 impl OctansApp {
+    /// If node `id` (dropped at screen `center`) sits on a wire, splice it inline: the wire
+    /// `from→to` becomes `from→id` and `id→to`, using the node's first type-compatible ports.
+    /// Records one Compound. Returns whether it spliced.
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn try_splice_on_edge(
+        &mut self,
+        id: NodeId,
+        center: Pos2,
+        origin: Pos2,
+        cam: crate::Camera,
+        out_pin: &HashMap<(usize, String), Pos2>,
+        in_pin: &HashMap<(usize, String), Pos2>,
+    ) -> bool {
+        let cs = cam.to_screen(center, origin);
+        // Find the nearest edge whose pin-to-pin segment passes near the node center, excluding
+        // edges already touching the node.
+        let mut best: Option<(f32, usize, String, usize, String)> = None;
+        for e in &self.view.edges {
+            if e.from == id || e.to == id {
+                continue;
+            }
+            let (Some(&a), Some(&b)) = (
+                out_pin.get(&(e.from.0, e.from_port.clone())),
+                in_pin.get(&(e.to.0, e.to_port.clone())),
+            ) else {
+                continue;
+            };
+            let d = point_seg_dist(cs, a, b);
+            if d < 26.0 && best.as_ref().is_none_or(|(bd, ..)| d < *bd) {
+                best = Some((d, e.from.0, e.from_port.clone(), e.to.0, e.to_port.clone()));
+            }
+        }
+        let Some((_, f, fp, t, tp)) = best else {
+            return false;
+        };
+        self.splice_node_into_edge(id, NodeId(f), &fp, NodeId(t), &tp)
+    }
+
+    /// Graph surgery for splice: replace the wire `from→to` with `from→id` and `id→to`, using
+    /// `id`'s first type-compatible ports. Records one Compound. Testable without the canvas.
+    pub(crate) fn splice_node_into_edge(
+        &mut self,
+        id: NodeId,
+        fromn: NodeId,
+        fp: &str,
+        ton: NodeId,
+        tp: &str,
+    ) -> bool {
+        if id == fromn || id == ton {
+            return false;
+        }
+        let in_port = self.graph.node(id).and_then(|n| {
+            n.inputs()
+                .into_iter()
+                .find(|p| self.graph.can_connect(fromn, fp, id, p.name).is_ok())
+                .map(|p| p.name.to_string())
+        });
+        let out_port = self.graph.node(id).and_then(|n| {
+            n.outputs()
+                .into_iter()
+                .find(|p| self.graph.can_connect(id, p.name, ton, tp).is_ok())
+                .map(|p| p.name.to_string())
+        });
+        let (Some(ip), Some(op)) = (in_port, out_port) else {
+            return false;
+        };
+        use crate::history::EditAction;
+        let mut actions = Vec::new();
+        self.graph.remove_edge(fromn, fp, ton, tp);
+        if self.graph.connect(fromn, fp, id, &ip).is_ok() {
+            actions.push(EditAction::Connect {
+                from: fromn.0,
+                from_port: fp.to_string(),
+                to: id.0,
+                to_port: ip.clone(),
+                replaced: Vec::new(),
+            });
+        }
+        if self.graph.connect(id, &op, ton, tp).is_ok() {
+            actions.push(EditAction::Connect {
+                from: id.0,
+                from_port: op.clone(),
+                to: ton.0,
+                to_port: tp.to_string(),
+                replaced: vec![(fromn.0, fp.to_string())], // undo restores from→to
+            });
+        }
+        if actions.is_empty() {
+            let _ = self.graph.connect(fromn, fp, ton, tp);
+            return false;
+        }
+        self.push_edit(EditAction::Compound(actions));
+        self.rebuild_after_edit();
+        self.io_status = Some("spliced node into the wire".into());
+        true
+    }
+
     /// The TypeSpec of a node's port (`input` selects the side). For link-drag-search filtering.
     pub(crate) fn port_type(
         &self,
@@ -1421,6 +1522,18 @@ impl OctansApp {
             self.pending_wire = None;
         }
     }
+}
+
+/// Distance from point `p` to segment `ab` (for detecting a node dropped on a wire).
+fn point_seg_dist(p: Pos2, a: Pos2, b: Pos2) -> f32 {
+    let ab = b - a;
+    let len2 = ab.length_sq();
+    if len2 <= 1e-6 {
+        return (p - a).length();
+    }
+    let t = ((p - a).dot(ab) / len2).clamp(0.0, 1.0);
+    let proj = a + ab * t;
+    (p - proj).length()
 }
 
 /// Do segments p1p2 and p3p4 intersect? (orientation test — for the knife-cut crossing check.)

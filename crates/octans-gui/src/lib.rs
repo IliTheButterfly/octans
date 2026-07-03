@@ -1101,6 +1101,7 @@ impl OctansApp {
                     ("🎨 palette", "add nodes plain, configure after in 🔧 (Blender-style); ➕ blank ▣ group / 🔁 loop / 🔀 switch / ⚖ strategy / ∥ map need no template"),
                     ("▣ group", "a group is ONE movable node — Tab opens it; 🔧 has an interface editor to add/rename/remove its inputs & outputs"),
                     ("drop node onto a container", "absorbs it into that loop/switch/group's body (rewire inside via ⛶); one undo"),
+                    ("drop node onto a wire", "splices it inline: from→node→to (one undo)"),
                     ("M mute/bypass", "🔇 skip the node — its output takes the first type-matched input, so you A/B a stage live (dashed slash on canvas)"),
                     ("H collapse", "collapse plain node(s) to a header bar (hides unconnected sockets); collapses containers too"),
                     ("P preview", "toggle an inline last-tick output preview on the node body"),
