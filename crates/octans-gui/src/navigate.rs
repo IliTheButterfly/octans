@@ -392,8 +392,21 @@ impl OctansApp {
                         out_pin.get(&(bspec.node, bspec.port.clone()))
                     };
                     if let Some(&ip) = inner {
-                        let (a, z) = if is_in { (pin, ip) } else { (ip, pin) };
-                        painter.line_segment([a, z], Stroke::new(1.5, edge));
+                        // Match the canvas edge style: a horizontal-tangent cubic bezier from the
+                        // output pin (p0) to the input pin (p1), not a straight segment.
+                        let (p0, p1) = if is_in { (pin, ip) } else { (ip, pin) };
+                        let dx = ((p1.x - p0.x).abs() * 0.5).max(30.0 * zoom);
+                        painter.add(egui::epaint::CubicBezierShape::from_points_stroke(
+                            [
+                                p0,
+                                egui::pos2(p0.x + dx, p0.y),
+                                egui::pos2(p1.x - dx, p1.y),
+                                p1,
+                            ],
+                            false,
+                            Color32::TRANSPARENT,
+                            Stroke::new(1.5, edge),
+                        ));
                     }
                 }
                 let resp = ui.interact(
