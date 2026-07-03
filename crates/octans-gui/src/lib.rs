@@ -878,6 +878,18 @@ impl OctansApp {
     /// Remove a node (tombstone — keeps other NodeIds stable), recording the edit, and recompile.
     /// Feedback ends delete as a PAIR (reader+writer+portal), recorded as a Feedback edit.
     pub(crate) fn delete_node(&mut self, id: NodeId) {
+        // Group Input / Output are a zone's interface — structural, always present (they may have
+        // zero ports, but can't be deleted, or there'd be no way to bring them back).
+        if self.graph.node(id).is_some_and(|n| {
+            matches!(
+                n.node_type(),
+                octans_core::GROUP_INPUT_TYPE | octans_core::GROUP_OUTPUT_TYPE
+            )
+        }) {
+            self.edit_error =
+                Some("Group Input/Output are the zone's interface — they can't be deleted".into());
+            return;
+        }
         if let Some((reader, writer, ty, initial)) = self
             .graph
             .feedback_details(id)

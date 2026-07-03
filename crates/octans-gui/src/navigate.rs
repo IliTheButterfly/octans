@@ -741,6 +741,33 @@ mod iface_tests {
             .unwrap()
     }
 
+    /// The Group Input / Output nodes are a zone's interface — deleting them would strand the
+    /// boundary with no way back, so `delete_node` refuses.
+    #[test]
+    fn group_io_nodes_are_undeletable() {
+        let mut app = OctansApp::from_scene(SceneKind::Loops);
+        let fib = fib_loop(&app);
+        app.enter_composite(fib.0);
+        let gi = app
+            .graph
+            .nodes()
+            .find(|(_, n)| n.node_type() == octans_core::GROUP_INPUT_TYPE)
+            .map(|(id, _)| id)
+            .expect("body has a Group Input node");
+        let count = app.graph.node_count();
+        app.delete_node(gi);
+        assert!(
+            app.edit_error.is_some(),
+            "delete was refused with a message"
+        );
+        assert_eq!(
+            app.graph.node(gi).map(|n| n.node_type()),
+            Some(octans_core::GROUP_INPUT_TYPE),
+            "the Group Input node is still there"
+        );
+        assert_eq!(app.graph.node_count(), count);
+    }
+
     /// Renaming a loop's input via the interface (inside the body) renames the loop node's port
     /// on exit AND migrates the parent wire feeding it (no orphan).
     #[test]
