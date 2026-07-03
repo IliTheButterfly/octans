@@ -499,6 +499,16 @@ impl OctansApp {
                 );
             }
 
+            // The node's move/select interact is registered HERE — before the pins, on-node value
+            // fields, and composite buttons — so those later widgets sit ON TOP and win the pointer
+            // over their own little areas (egui gives a tie to the last-registered widget). Register
+            // it after the fields and the node would swallow every click meant for a value field.
+            let resp = ui.interact(
+                r,
+                egui::Id::new(("node", vn.id.0)),
+                egui::Sense::click_and_drag(),
+            );
+
             // Blender-style header: the title strip fills with the category color.
             let header = egui::Rect::from_min_max(
                 r.min,
@@ -1049,11 +1059,7 @@ impl OctansApp {
             }
 
             // Hover for details; click to select (opens the inspector); drag to reposition.
-            let resp = ui.interact(
-                r,
-                egui::Id::new(("node", vn.id.0)),
-                egui::Sense::click_and_drag(),
-            );
+            // (`resp` was registered above, before the pins/fields, so they win their own areas.)
             // Composite nodes are boxes you can OPEN: ⛶ button / double-click → fullscreen tabs.
             if self.composite_branches.contains_key(&vn.id.0) {
                 if resp.double_clicked() {
