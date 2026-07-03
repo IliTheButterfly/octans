@@ -342,6 +342,10 @@ pub struct OctansApp {
     pub(crate) frame_drag: Option<FrameDrag>,
     /// A wire dropped in empty space, awaiting the add-menu's node choice (link-drag-search).
     pub(crate) pending_wire: Option<PendingWire>,
+    /// A wire grabbed off a connected input (Blender: drag a linked input to move its link). Holds
+    /// the source `(output node, port)`; the edge is removed on grab and re-made on drop (or left
+    /// deleted if dropped in empty space).
+    pub(crate) wire_grab: Option<(NodeId, String)>,
     /// Box-select anchor (screen space) while a Shift-drag rectangle is active.
     pub(crate) box_sel: Option<egui::Pos2>,
     /// Copied subgraph (nodes + internal edges), for paste. Captured via `selection_spec`.
@@ -476,6 +480,7 @@ impl OctansApp {
             drag_start: None,
             frame_drag: None,
             pending_wire: None,
+            wire_grab: None,
             box_sel: None,
             clipboard: None,
             last_cursor_world: egui::pos2(60.0, 60.0),
@@ -1128,6 +1133,7 @@ impl OctansApp {
         self.node_labels.clear();
         self.cut_stroke.clear();
         self.pending_wire = None;
+        self.wire_grab = None;
         self.box_sel = None;
         self.find_query.clear();
     }

@@ -598,6 +598,7 @@ impl OctansApp {
         self.param_edit = None;
         self.drag_start = None;
         self.pending_wire = None;
+        self.wire_grab = None;
         self.box_sel = None;
         self.cut_stroke.clear();
         self.add_menu_at = None;

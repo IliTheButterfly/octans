@@ -1476,31 +1476,68 @@ impl OctansApp {
                 egui::Id::new(("inpin", nid, port)),
                 egui::Sense::click_and_drag(),
             );
+            // Blender: dragging a CONNECTED input grabs its link and moves it (the edge is removed
+            // now, re-made on drop); an EMPTY input pulls a fresh noodle toward a source.
+            if resp.drag_started() {
+                let src = self
+                    .graph
+                    .edges()
+                    .find(|e| e.to.0 == *nid && e.to_port == port)
+                    .map(|e| (e.from, e.from_port.to_string()));
+                if let Some((s, sp)) = src {
+                    self.disconnect_edit(NodeId(*nid), port);
+                    self.wire_grab = Some((s, sp));
+                }
+            }
             if resp.dragged() {
                 if let Some(cur) = resp.interact_pointer_pos() {
-                    rubber = Some((cur, p));
+                    // grabbed link → rubber from its source; empty input → from this pin
+                    let from = self
+                        .wire_grab
+                        .as_ref()
+                        .and_then(|(s, sp)| out_pin.get(&(s.0, sp.clone())).copied())
+                        .unwrap_or(p);
+                    rubber = Some((from, cur));
                 }
             }
             if resp.drag_stopped() {
                 if let Some(cur) = resp.interact_pointer_pos() {
-                    // nearest OUTPUT pin within reach → wire it into this input
-                    let mut best: Option<(usize, String, f32)> = None;
-                    for ((fna, fpa), &q) in &out_pin {
+                    // nearest INPUT pin within reach (where the link lands)
+                    let mut best_in: Option<(usize, String, f32)> = None;
+                    for ((tn, tp), &q) in &in_pin {
                         let d = q.distance(cur);
-                        if d < reach && best.as_ref().is_none_or(|(_, _, bd)| d < *bd) {
-                            best = Some((*fna, fpa.clone(), d));
+                        if d < reach && best_in.as_ref().is_none_or(|(_, _, bd)| d < *bd) {
+                            best_in = Some((*tn, tp.clone(), d));
                         }
                     }
-                    if let Some((fna, fpa, _)) = best {
-                        connect = Some((NodeId(fna), fpa, NodeId(*nid), port.clone()));
-                    } else if let Some(ty) = self.port_type(NodeId(*nid), port, true) {
-                        // Empty space → search for a SOURCE to feed this input.
-                        let world = ((cur - origin - cam.pan) / cam.zoom).to_pos2();
-                        open_search = Some((
-                            cur,
-                            world,
-                            crate::PendingWire::ToInput(NodeId(*nid), port.clone(), ty),
-                        ));
+                    match self.wire_grab.take() {
+                        // Moving a grabbed link: drop on an input → reconnect there; drop in empty
+                        // space → leave it disconnected (deleted). Its source is the old feeder.
+                        Some((s, sp)) => {
+                            if let Some((tn, tp, _)) = best_in {
+                                connect = Some((s, sp, NodeId(tn), tp));
+                            }
+                        }
+                        // Empty input drag → find a SOURCE output (or open the search).
+                        None => {
+                            let mut best_out: Option<(usize, String, f32)> = None;
+                            for ((fna, fpa), &q) in &out_pin {
+                                let d = q.distance(cur);
+                                if d < reach && best_out.as_ref().is_none_or(|(_, _, bd)| d < *bd) {
+                                    best_out = Some((*fna, fpa.clone(), d));
+                                }
+                            }
+                            if let Some((fna, fpa, _)) = best_out {
+                                connect = Some((NodeId(fna), fpa, NodeId(*nid), port.clone()));
+                            } else if let Some(ty) = self.port_type(NodeId(*nid), port, true) {
+                                let world = ((cur - origin - cam.pan) / cam.zoom).to_pos2();
+                                open_search = Some((
+                                    cur,
+                                    world,
+                                    crate::PendingWire::ToInput(NodeId(*nid), port.clone(), ty),
+                                ));
+                            }
+                        }
                     }
                 }
             }
@@ -1508,7 +1545,9 @@ impl OctansApp {
                 disconnect = Some((NodeId(*nid), port.clone()));
             }
             if resp.hovered() {
-                resp.on_hover_text("drag to wire · right-click to disconnect");
+                resp.on_hover_text(
+                    "drag: empty pulls a wire, linked moves the link · right-click disconnects",
+                );
             }
         }
         if let Some((screen, world, pending)) = open_search {
