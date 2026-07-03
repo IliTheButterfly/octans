@@ -168,15 +168,26 @@ impl OctansApp {
                 continue;
             }
             let r = self.layout.rects[vn.id.0];
+            // Collapsed plain nodes converge all sockets to the header edges (Blender's H).
+            let collapsed = self.node_collapsed.contains(&vn.id.0);
+            let mid = r.top() + TITLE_H * 0.5;
             for (j, p) in vn.inputs.iter().enumerate() {
-                let wy = r.top() + self.pins_top(vn.id.0) + (j as f32 + 0.5) * PIN_ROW;
+                let wy = if collapsed {
+                    mid
+                } else {
+                    r.top() + self.pins_top(vn.id.0) + (j as f32 + 0.5) * PIN_ROW
+                };
                 in_pin.insert(
                     (vn.id.0, p.name.clone()),
                     cam.to_screen(pos2(r.left(), wy), origin),
                 );
             }
             for (j, p) in vn.outputs.iter().enumerate() {
-                let wy = r.top() + self.pins_top(vn.id.0) + (j as f32 + 0.5) * PIN_ROW;
+                let wy = if collapsed {
+                    mid
+                } else {
+                    r.top() + self.pins_top(vn.id.0) + (j as f32 + 0.5) * PIN_ROW
+                };
                 out_pin.insert(
                     (vn.id.0, p.name.clone()),
                     cam.to_screen(pos2(r.right(), wy), origin),
@@ -303,6 +314,8 @@ impl OctansApp {
         let mut drag: Option<(NodeId, egui::Vec2)> = None;
         let mut drag_started: Option<NodeId> = None;
         let mut drag_stopped: Option<NodeId> = None;
+        let mut inline_edits: Vec<(NodeId, String, &'static str, crate::inspector::SocketVal)> =
+            Vec::new();
         for vn in &self.view.nodes {
             if vn.dead {
                 continue;
@@ -643,37 +656,103 @@ impl OctansApp {
                 }
             }
 
+            // A collapsed node draws only its header; connected sockets become small nubs on the
+            // header edges (drawn below), unconnected ones are hidden.
+            let collapsed = self.node_collapsed.contains(&vn.id.0);
+            if collapsed {
+                let mid = cam.to_screen(pos2(wr.left(), wr.top() + TITLE_H * 0.5), origin);
+                for p in &vn.inputs {
+                    if self
+                        .view
+                        .edges
+                        .iter()
+                        .any(|e| e.to == vn.id && e.to_port == p.name)
+                    {
+                        painter.circle_filled(
+                            egui::pos2(mid.x, mid.y),
+                            3.0 * zoom,
+                            value_color(p.ty_id),
+                        );
+                    }
+                }
+                let midr = cam.to_screen(pos2(wr.right(), wr.top() + TITLE_H * 0.5), origin);
+                for p in &vn.outputs {
+                    if self
+                        .view
+                        .edges
+                        .iter()
+                        .any(|e| e.from == vn.id && e.from_port == p.name)
+                    {
+                        painter.circle_filled(midr, 3.0 * zoom, value_color(p.ty_id));
+                    }
+                }
+            }
             for (j, p) in vn.inputs.iter().enumerate() {
+                if collapsed {
+                    break;
+                }
                 let wy = wr.top() + self.pins_top(vn.id.0) + (j as f32 + 0.5) * PIN_ROW;
                 let pin = cam.to_screen(pos2(wr.left(), wy), origin);
                 painter.circle_filled(pin, 3.5 * zoom, value_color(p.ty_id));
-                // Unconnected sockets show their effective value inline (Blender-style).
                 let wired = self
                     .view
                     .edges
                     .iter()
                     .any(|e| e.to == vn.id && e.to_port == p.name);
-                let label = if wired {
-                    format!("{}: {}", p.name, p.ty)
-                } else {
-                    match self
-                        .graph
-                        .input_default(vn.id, &p.name)
-                        .and_then(crate::inspector::scalar_components)
-                    {
-                        Some(c) if c.len() == 1 => format!("{} = {:.3}", p.name, c[0]),
-                        _ => format!("{}: {}", p.name, p.ty),
+                // Unconnected primitive sockets get an INLINE editor (Blender edits the constant
+                // at the point of use); everything else shows a label. Gated on zoom so the
+                // widget stays legible.
+                let inline = !wired
+                    && zoom >= 0.6
+                    && crate::inspector::socket_val(self, vn.id, &p.name, p.ty_id).is_some();
+                if inline {
+                    let val = crate::inspector::socket_val(self, vn.id, &p.name, p.ty_id).unwrap();
+                    let lp = cam.to_screen(pos2(wr.left() + 8.0, wy), origin);
+                    painter.text(
+                        lp,
+                        Align2::LEFT_CENTER,
+                        &p.name,
+                        pin_font.clone(),
+                        Color32::from_gray(190),
+                    );
+                    let w = 68.0 * zoom;
+                    let field = egui::Rect::from_min_size(
+                        cam.to_screen(pos2(wr.right() - 8.0, wy), origin)
+                            - egui::vec2(w, 8.0 * zoom),
+                        egui::vec2(w, 16.0 * zoom),
+                    );
+                    let mut edited = val;
+                    let changed = match &mut edited {
+                        crate::inspector::SocketVal::F(x) => {
+                            ui.put(field, egui::DragValue::new(x).speed(0.05)).changed()
+                        }
+                        crate::inspector::SocketVal::U(x) => {
+                            ui.put(field, egui::DragValue::new(x)).changed()
+                        }
+                        crate::inspector::SocketVal::I(x) => {
+                            ui.put(field, egui::DragValue::new(x)).changed()
+                        }
+                        crate::inspector::SocketVal::B(x) => {
+                            ui.put(field, egui::Checkbox::without_text(x)).changed()
+                        }
+                    };
+                    if changed {
+                        inline_edits.push((vn.id, p.name.to_string(), p.ty_id, edited));
                     }
-                };
-                painter.text(
-                    cam.to_screen(pos2(wr.left() + 10.0, wy), origin),
-                    Align2::LEFT_CENTER,
-                    label,
-                    pin_font.clone(),
-                    Color32::from_gray(190),
-                );
+                } else {
+                    painter.text(
+                        cam.to_screen(pos2(wr.left() + 10.0, wy), origin),
+                        Align2::LEFT_CENTER,
+                        format!("{}: {}", p.name, p.ty),
+                        pin_font.clone(),
+                        Color32::from_gray(190),
+                    );
+                }
             }
             for (j, p) in vn.outputs.iter().enumerate() {
+                if collapsed {
+                    break;
+                }
                 let wy = wr.top() + self.pins_top(vn.id.0) + (j as f32 + 0.5) * PIN_ROW;
                 let pin = cam.to_screen(pos2(wr.right(), wy), origin);
                 painter.circle_filled(pin, 3.5 * zoom, value_color(p.ty_id));
@@ -684,6 +763,41 @@ impl OctansApp {
                     pin_font.clone(),
                     Color32::from_gray(190),
                 );
+            }
+
+            // Inline output preview (P): a thumbnail/value swatch of the node's first output.
+            if self.previewed.contains(&vn.id.0) && !collapsed {
+                if let Some(p) = vn.outputs.first() {
+                    let key = (vn.id.0, self.view.nodes[vn.id.0].outputs[0].name.clone());
+                    let strip = egui::Rect::from_min_max(
+                        cam.to_screen(pos2(wr.left() + 4.0, wr.bottom() - 74.0), origin),
+                        cam.to_screen(pos2(wr.right() - 4.0, wr.bottom() - 4.0), origin),
+                    );
+                    painter.rect_filled(strip, CornerRadius::same(3), Color32::from_gray(18));
+                    let (text, col) = match self.values.get(&(vn.id.0, p.name.as_str())) {
+                        Some(v) => {
+                            if let Some(img) = v.downcast_ref::<octans_nodes::Image>() {
+                                (format!("🖼 {}×{}", img.w, img.h), Color32::from_gray(210))
+                            } else if let Some(c) = crate::inspector::scalar_components(v) {
+                                (
+                                    crate::inspector::fmt_components_pub(&c),
+                                    Color32::from_gray(225),
+                                )
+                            } else {
+                                ("(no preview)".to_string(), Color32::from_gray(130))
+                            }
+                        }
+                        None => ("— not produced".to_string(), Color32::from_gray(130)),
+                    };
+                    painter.text(
+                        strip.center(),
+                        Align2::CENTER_CENTER,
+                        text,
+                        FontId::monospace((12.0 * zoom).max(8.0)),
+                        col,
+                    );
+                    let _ = key;
+                }
             }
 
             if overlay {
@@ -814,6 +928,37 @@ impl OctansApp {
                         }
                     }
                 });
+            }
+        }
+
+        // Apply inline socket edits (live tweak; coalesces per node+port like the panel editor).
+        for (node, port, ty_id, val) in inline_edits {
+            let Some(v) = crate::inspector::socket_value(ty_id, val) else {
+                continue;
+            };
+            let before = self.socket_json(node, &port);
+            let _ = self.graph.set_input_default(node, &port, v);
+            let after = self.socket_json(node, &port);
+            use crate::history::EditAction;
+            match self.undo_stack.last_mut() {
+                Some(EditAction::SocketEdit {
+                    node: n,
+                    port: pr,
+                    after: a,
+                    ..
+                }) if *n == node.0 && *pr == port => {
+                    *a = after;
+                    self.redo_stack.clear();
+                }
+                _ => self.push_edit(EditAction::SocketEdit {
+                    node: node.0,
+                    port: port.clone(),
+                    before,
+                    after,
+                }),
+            }
+            if self.compile_error.is_some() {
+                self.recompile();
             }
         }
 

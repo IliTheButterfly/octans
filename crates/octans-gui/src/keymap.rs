@@ -34,6 +34,8 @@ pub enum KeyAction {
     /// Copy / paste the selected subgraph (with internal edges).
     Copy,
     Paste,
+    /// Toggle an inline output preview on the selected node(s) (Blender's node preview).
+    TogglePreview,
     Undo,
     Redo,
 }
@@ -146,6 +148,12 @@ pub fn default_keymap() -> Vec<Keybind> {
         ),
         kb(Space, (false, false, false), TogglePlay, "play / stop"),
         kb(
+            P,
+            (false, false, false),
+            TogglePreview,
+            "toggle inline output preview on selection",
+        ),
+        kb(
             M,
             (false, false, false),
             ToggleMute,
@@ -203,12 +211,24 @@ impl OctansApp {
                 }
                 KeyAction::FitView if !fullscreen => self.fit_view(),
                 KeyAction::ToggleCollapse if !fullscreen => {
-                    if let Some(sel) = self.selected {
-                        if self.composite_branches.contains_key(&sel.0) {
-                            if !self.collapsed.remove(&sel.0) {
-                                self.collapsed.insert(sel.0);
+                    // Composite → collapse the container; plain node → collapse to a header bar
+                    // (Blender's H), hiding unconnected sockets, for the whole selection.
+                    let targets: Vec<usize> = self.selection_ids();
+                    for id in targets {
+                        if self.composite_branches.contains_key(&id) {
+                            if !self.collapsed.remove(&id) {
+                                self.collapsed.insert(id);
                             }
-                            self.relayout();
+                        } else if !self.node_collapsed.remove(&id) {
+                            self.node_collapsed.insert(id);
+                        }
+                    }
+                    self.relayout();
+                }
+                KeyAction::TogglePreview if !fullscreen => {
+                    for id in self.selection_ids() {
+                        if !self.previewed.remove(&id) {
+                            self.previewed.insert(id);
                         }
                     }
                 }

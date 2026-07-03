@@ -30,6 +30,11 @@ fn short(label: &str) -> &str {
     label.rsplit('.').next().unwrap_or(label)
 }
 
+/// Public wrapper for the canvas node-preview strip.
+pub(crate) fn fmt_components_pub(c: &[f64]) -> String {
+    fmt_components(c)
+}
+
 fn fmt_components(c: &[f64]) -> String {
     if c.len() == 1 {
         format!("{:.4}", c[0])
@@ -84,7 +89,7 @@ fn sparkline(ui: &mut egui::Ui, hist: &VecDeque<Vec<f64>>) {
 
 /// A scalar socket's current value, as the widget edits it.
 #[derive(Clone, Copy, PartialEq)]
-enum SocketVal {
+pub(crate) enum SocketVal {
     F(f64),
     U(u64),
     I(i64),
@@ -98,7 +103,12 @@ struct SocketRow {
 }
 
 /// Read a port's effective value (per-instance override → port-spec default → zero).
-fn socket_val(app: &OctansApp, node: NodeId, port: &str, ty_id: &str) -> Option<SocketVal> {
+pub(crate) fn socket_val(
+    app: &OctansApp,
+    node: NodeId,
+    port: &str,
+    ty_id: &str,
+) -> Option<SocketVal> {
     let over = app.graph.input_default(node, port);
     let spec_default = app
         .graph
@@ -149,7 +159,7 @@ fn socket_val(app: &OctansApp, node: NodeId, port: &str, ty_id: &str) -> Option<
 }
 
 /// Wrap an edited socket value back into a typed engine `Value`.
-fn socket_value(ty_id: &str, val: SocketVal) -> Option<Value> {
+pub(crate) fn socket_value(ty_id: &str, val: SocketVal) -> Option<Value> {
     Some(match (ty_id, val) {
         ("octans.f64", SocketVal::F(x)) => Value::new(x),
         ("octans.f32", SocketVal::F(x)) => Value::new(x as f32),

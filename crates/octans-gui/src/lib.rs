@@ -322,6 +322,10 @@ pub struct OctansApp {
     pub(crate) last_cursor_world: egui::Pos2,
     /// Counter for auto-naming annotation frames (Ctrl+J).
     pub(crate) frame_counter: usize,
+    /// Plain nodes collapsed to a header-only bar (Blender's H), by id.
+    pub(crate) node_collapsed: HashSet<usize>,
+    /// Nodes whose last-tick output is previewed inline on the canvas (Blender's node preview), by id.
+    pub(crate) previewed: HashSet<usize>,
 }
 
 /// A drag in progress: the grabbed node id + every moving member with its pre-drag position.
@@ -432,6 +436,8 @@ impl OctansApp {
             clipboard: None,
             last_cursor_world: egui::pos2(60.0, 60.0),
             frame_counter: 0,
+            node_collapsed: HashSet::new(),
+            previewed: HashSet::new(),
         }
     }
 
@@ -501,6 +507,8 @@ impl OctansApp {
             "collapsed": self.collapsed,
             "branch_tabs": self.branch_tab_of,
             "muted": self.graph.muted_nodes().map(|n| n.0).collect::<Vec<_>>(),
+            "node_collapsed": self.node_collapsed,
+            "previewed": self.previewed,
         });
         let res = serde_json::to_string_pretty(&doc)
             .map_err(|e| e.to_string())
@@ -617,6 +625,14 @@ impl OctansApp {
                         self.graph.set_muted(NodeId(i), true);
                     }
                 }
+                self.node_collapsed = doc
+                    .get("node_collapsed")
+                    .and_then(|t| serde_json::from_value(t.clone()).ok())
+                    .unwrap_or_default();
+                self.previewed = doc
+                    .get("previewed")
+                    .and_then(|t| serde_json::from_value(t.clone()).ok())
+                    .unwrap_or_default();
                 self.body_sel = None;
                 self.body_param_edit = None;
                 // A factory-built Strategy hides its handle; rebuild those through the normal
@@ -740,7 +756,23 @@ impl OctansApp {
     /// Recompute auto-layout, then apply any manual node positions on top (so dragged nodes stay
     /// put across edits while new/untouched nodes auto-place).
     pub(crate) fn relayout(&mut self) {
-        let sizes = self.refresh_containers();
+        let mut sizes = self.refresh_containers();
+        // Collapsed plain nodes shrink to a header bar; previewed nodes reserve a preview strip.
+        for vn in &self.view.nodes {
+            if vn.dead {
+                continue;
+            }
+            let id = vn.id.0;
+            if self.containers.contains_key(&id) {
+                continue; // containers own their size
+            }
+            if self.node_collapsed.contains(&id) {
+                sizes.insert(id, (layout::NODE_W, layout::TITLE_H + 6.0));
+            } else if self.previewed.contains(&id) {
+                let base = layout::node_height(vn);
+                sizes.insert(id, (layout::NODE_W, base + 78.0));
+            }
+        }
         self.layout = layout::layout_with(&self.view, &sizes);
         for (id, pos) in &self.manual_pos {
             if let Some(r) = self.layout.rects.get_mut(*id) {
@@ -1064,6 +1096,9 @@ impl OctansApp {
                     ("▣ group", "a group is ONE movable node — Tab opens it; 🔧 has an interface editor to add/rename/remove its inputs & outputs"),
                     ("drop node onto a container", "absorbs it into that loop/switch/group's body (rewire inside via ⛶); one undo"),
                     ("M mute/bypass", "🔇 skip the node — its output takes the first type-matched input, so you A/B a stage live (dashed slash on canvas)"),
+                    ("H collapse", "collapse plain node(s) to a header bar (hides unconnected sockets); collapses containers too"),
+                    ("P preview", "toggle an inline last-tick output preview on the node body"),
+                    ("edit unconnected socket", "type/drag the value right on the node (Blender-style) — no need to open 🔧"),
                     ("🔧 properties", "EVERYTHING is editable: schema widgets (lists get ➕/✕/↑), loop iterations, branch add/remove/swap, gather/switch type & arity, feedback type + initial, LogFmt fields"),
                     ("group frames", "instantiated templates draw a labeled frame; 'peek inside' previews a template's body"),
                     ("🔀 branch switch", "select a branch-switch node → inspector shows its branches as TABS; the `select` socket picks which runs"),
