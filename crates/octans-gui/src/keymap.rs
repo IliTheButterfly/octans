@@ -25,6 +25,15 @@ pub enum KeyAction {
     TogglePlay,
     /// Mute/bypass the selected node(s) (Blender's M).
     ToggleMute,
+    /// Connect the selected nodes left→right by type (Blender's F make-links).
+    MakeLinks,
+    /// Frame the current selection into a labeled box (Blender's Ctrl+J).
+    FrameSelected,
+    /// Capture the selection as a group template (Blender's Ctrl+G).
+    GroupSelected,
+    /// Copy / paste the selected subgraph (with internal edges).
+    Copy,
+    Paste,
     Undo,
     Redo,
 }
@@ -87,7 +96,36 @@ pub fn default_keymap() -> Vec<Keybind> {
             FitView,
             "fit the graph in view",
         ),
-        kb(F, (false, false, false), FitView, "fit the graph in view"),
+        kb(
+            F,
+            (false, false, false),
+            MakeLinks,
+            "connect selected nodes (left→right by type)",
+        ),
+        kb(
+            J,
+            (true, false, false),
+            FrameSelected,
+            "frame selected into a labeled box",
+        ),
+        kb(
+            G,
+            (true, false, false),
+            GroupSelected,
+            "group selected into a template",
+        ),
+        kb(
+            C,
+            (true, false, false),
+            KeyAction::Copy,
+            "copy selected subgraph",
+        ),
+        kb(
+            V,
+            (true, false, false),
+            KeyAction::Paste,
+            "paste at the last add-menu cursor",
+        ),
         kb(
             H,
             (false, false, false),
@@ -147,11 +185,7 @@ impl OctansApp {
                         self.delete_node(sel);
                     }
                 }
-                KeyAction::Duplicate if !fullscreen => {
-                    if let Some(sel) = self.selected {
-                        self.duplicate_node(sel);
-                    }
-                }
+                KeyAction::Duplicate if !fullscreen => self.duplicate_selection(),
                 KeyAction::SelectAll if !fullscreen => {
                     self.sel_set = self
                         .view
@@ -191,6 +225,11 @@ impl OctansApp {
                 }
                 KeyAction::TogglePanel => self.show_right_panel = !self.show_right_panel,
                 KeyAction::ToggleMute if !fullscreen => self.toggle_mute_selected(),
+                KeyAction::MakeLinks if !fullscreen => self.make_links_selected(),
+                KeyAction::FrameSelected if !fullscreen => self.frame_selected(),
+                KeyAction::GroupSelected if !fullscreen => self.capture_selection(),
+                KeyAction::Copy if !fullscreen => self.copy_selection(),
+                KeyAction::Paste if !fullscreen => self.paste_clipboard(),
                 KeyAction::TogglePlay => {
                     self.run = if self.run == RunState::Playing {
                         RunState::Stopped

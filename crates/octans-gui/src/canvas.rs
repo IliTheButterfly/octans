@@ -121,7 +121,13 @@ impl OctansApp {
                 let world = ((ptr - origin - self.camera.pan) / self.camera.zoom).to_pos2();
                 self.add_menu_at = Some((ptr, world));
                 self.add_menu_filter.clear();
+                self.last_cursor_world = world;
             }
+        }
+        // Track the hovered world position so Ctrl+V pastes under the cursor.
+        if let Some(ptr) = resp.hover_pos() {
+            self.last_cursor_world =
+                ((ptr - origin - self.camera.pan) / self.camera.zoom).to_pos2();
         }
         // Esc: close the add-menu / clear the selection (Blender-style).
         if ui.input(|i| i.key_pressed(egui::Key::Escape)) && self.expanded.is_none() {

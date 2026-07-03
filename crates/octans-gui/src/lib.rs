@@ -7,6 +7,7 @@
 pub mod canvas;
 pub mod composite_props;
 pub mod containers;
+pub mod editops;
 pub mod fullscreen;
 pub mod history;
 pub mod inspector;
@@ -315,6 +316,12 @@ pub struct OctansApp {
     pub(crate) pending_wire: Option<PendingWire>,
     /// Box-select anchor (screen space) while a Shift-drag rectangle is active.
     pub(crate) box_sel: Option<egui::Pos2>,
+    /// Copied subgraph (nodes + internal edges), for paste. Captured via `selection_spec`.
+    pub(crate) clipboard: Option<BodySpec>,
+    /// Last add-menu / right-click world position — where paste drops the copied nodes.
+    pub(crate) last_cursor_world: egui::Pos2,
+    /// Counter for auto-naming annotation frames (Ctrl+J).
+    pub(crate) frame_counter: usize,
 }
 
 /// A drag in progress: the grabbed node id + every moving member with its pre-drag position.
@@ -422,6 +429,9 @@ impl OctansApp {
             drag_start: None,
             pending_wire: None,
             box_sel: None,
+            clipboard: None,
+            last_cursor_world: egui::pos2(60.0, 60.0),
+            frame_counter: 0,
         }
     }
 
@@ -1037,6 +1047,11 @@ impl OctansApp {
                     ("Shift+A / right-click canvas", "add menu: category submenus (Blender-style), type to search"),
                     ("drag a wire into empty space", "link-drag search: opens a type-filtered add menu and auto-wires the new node (works from an output OR an input)"),
                     ("Shift+drag on empty canvas", "box-select nodes"),
+                    ("F make-links", "connect the selected nodes left→right by matching type"),
+                    ("Ctrl+C / Ctrl+V", "copy / paste the selected subgraph (keeps internal wiring) at the cursor"),
+                    ("Shift+D", "duplicate the selection (internal wiring preserved)"),
+                    ("Ctrl+J frame", "wrap the selection in a labeled annotation box"),
+                    ("Ctrl+G group", "capture the selection as a reusable group template"),
                     ("composite containers", "loops/switches are BOXES: branch tabs on the box (● = ran last tick), body drawn inside; click an inner node to edit its template"),
                     ("▾ / ▸ on a composite", "collapse to a plain node / expand the container"),
                     ("⛶ / double-click composite", "fullscreen view: tabs per branch, ⇩ unfold into canvas"),
