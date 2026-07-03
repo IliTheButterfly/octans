@@ -159,7 +159,14 @@ impl OctansApp {
             }
         }
 
-        painter.rect_filled(resp.rect, CornerRadius::ZERO, Color32::from_gray(20));
+        painter.rect_filled(resp.rect, CornerRadius::ZERO, Color32::from_gray(23));
+        crate::theme::grid(
+            &painter,
+            resp.rect,
+            origin,
+            self.camera.pan,
+            self.camera.zoom,
+        );
 
         let zoom = self.camera.zoom;
         let cam = self.camera;
@@ -340,13 +347,20 @@ impl OctansApp {
             let wr = self.layout.rects[vn.id.0];
             let r = cam.to_screen_rect(wr, origin);
             let muted = self.graph.is_muted(vn.id);
-            painter.rect_filled(r, CornerRadius::same(4), node_fill(vn.id, &self.last_tick));
+            let radius = CornerRadius::same(6);
+            // Soft drop shadow (Blender nodes float above the grid).
+            painter.rect_filled(
+                r.translate(egui::vec2(0.0, 3.0)).expand(1.0),
+                radius,
+                Color32::from_rgba_unmultiplied(0, 0, 0, 70),
+            );
+            painter.rect_filled(r, radius, node_fill(vn.id, &self.last_tick));
             let stroke = if crit_nodes.contains(&vn.id.0) {
                 Stroke::new(2.5, gold)
             } else {
                 node_stroke(vn.id, &self.last_tick)
             };
-            painter.rect_stroke(r, CornerRadius::same(4), stroke, StrokeKind::Inside);
+            painter.rect_stroke(r, radius, stroke, StrokeKind::Inside);
             // Muted: dim overlay + a dashed diagonal "bypass" slash across the body.
             if muted {
                 painter.rect_filled(
@@ -383,7 +397,16 @@ impl OctansApp {
                 pos2(r.max.x, (r.min.y + TITLE_H * zoom).min(r.max.y)),
             );
             let cat = vn.label.split('.').nth(1).unwrap_or("misc");
-            painter.rect_filled(header, CornerRadius::same(4), category_color(cat));
+            painter.rect_filled(
+                header,
+                CornerRadius {
+                    nw: 6,
+                    ne: 6,
+                    sw: 0,
+                    se: 0,
+                },
+                category_color(cat),
+            );
 
             let faulted = self
                 .last_tick

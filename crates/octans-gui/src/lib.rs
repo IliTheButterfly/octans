@@ -23,6 +23,7 @@ pub mod pyxis;
 pub mod scene;
 pub mod schedule;
 pub mod templates;
+pub mod theme;
 pub mod viewport;
 pub mod zone;
 
@@ -328,6 +329,8 @@ pub struct OctansApp {
     pub(crate) previewed: HashSet<usize>,
     /// The in-progress Ctrl+RMB knife stroke (screen points); severs every wire it crosses.
     pub(crate) cut_stroke: Vec<egui::Pos2>,
+    /// Whether the Blender theme has been installed (once, on first frame).
+    pub(crate) themed: bool,
 }
 
 /// A drag in progress: the grabbed node id + every moving member with its pre-drag position.
@@ -441,6 +444,7 @@ impl OctansApp {
             node_collapsed: HashSet::new(),
             previewed: HashSet::new(),
             cut_stroke: Vec::new(),
+            themed: false,
         }
     }
 
@@ -1269,6 +1273,10 @@ impl OctansApp {
 
 impl eframe::App for OctansApp {
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+        if !self.themed {
+            crate::theme::apply(ctx);
+            self.themed = true;
+        }
         // Advance the engine.
         let dt = ctx.input(|i| i.stable_dt);
         let n = ticks_to_run(self.run, self.tick_hz, dt, &mut self.accumulator);
