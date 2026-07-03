@@ -150,6 +150,7 @@ impl OctansApp {
         if ui.input(|i| i.key_pressed(egui::Key::Escape)) && self.expanded.is_none() {
             if self.add_menu_at.is_some() {
                 self.add_menu_at = None;
+                self.pending_wire = None; // don't leak a link-drag into the next add
             } else if self.body_sel.is_some() {
                 self.body_sel = None;
                 self.body_param_edit = None;
@@ -195,9 +196,11 @@ impl OctansApp {
             // Collapsed plain nodes converge all sockets to the header edges (Blender's H).
             let collapsed = self.node_collapsed.contains(&vn.id.0);
             let mid = r.top() + TITLE_H * 0.5;
+            // Collapsed nodes stack sockets in a tight fan near the header (distinct points so
+            // wire-drop still resolves to a specific socket), instead of all at one spot.
             for (j, p) in vn.inputs.iter().enumerate() {
                 let wy = if collapsed {
-                    mid
+                    mid + (j as f32 - (vn.inputs.len() as f32 - 1.0) * 0.5) * 3.0
                 } else {
                     r.top() + self.pins_top(vn.id.0) + (j as f32 + 0.5) * PIN_ROW
                 };
@@ -208,7 +211,7 @@ impl OctansApp {
             }
             for (j, p) in vn.outputs.iter().enumerate() {
                 let wy = if collapsed {
-                    mid
+                    mid + (j as f32 - (vn.outputs.len() as f32 - 1.0) * 0.5) * 3.0
                 } else {
                     r.top() + self.pins_top(vn.id.0) + (j as f32 + 0.5) * PIN_ROW
                 };
@@ -1454,13 +1457,22 @@ impl OctansApp {
         use crate::history::EditAction;
         let mut actions = Vec::new();
         self.graph.remove_edge(fromn, fp, ton, tp);
+        // The chosen input `ip` may already be fed; capture + drop those feeders so undo restores
+        // them (connect appends, so without this a pre-existing edge into `ip` is lost on undo).
+        let replaced_ip: Vec<(usize, String)> = self
+            .graph
+            .edges()
+            .filter(|e| e.to == id && e.to_port == ip)
+            .map(|e| (e.from.0, e.from_port.to_string()))
+            .collect();
+        self.graph.disconnect_input(id, &ip);
         if self.graph.connect(fromn, fp, id, &ip).is_ok() {
             actions.push(EditAction::Connect {
                 from: fromn.0,
                 from_port: fp.to_string(),
                 to: id.0,
                 to_port: ip.clone(),
-                replaced: Vec::new(),
+                replaced: replaced_ip,
             });
         }
         if self.graph.connect(id, &op, ton, tp).is_ok() {

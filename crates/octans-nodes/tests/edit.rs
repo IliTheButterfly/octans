@@ -318,3 +318,48 @@ fn muting_with_no_type_match_produces_nothing() {
         "muted Threshold passes the frame straight to mask"
     );
 }
+
+#[test]
+fn muting_a_control_node_passes_data_not_the_control_value() {
+    // Switch<u32>: muted, its `out` must be a routed DATA input, never the `select` index — the
+    // regression the review caught (control port stolen as passthrough because it shares u32).
+    let mut reg = Registry::new();
+    register_primitives(&mut reg);
+    let mut g = Graph::new(reg);
+    // u32 sources via FloatToInt(constant)
+    let mk = |g: &mut Graph, v: f64| {
+        let c = g.add(FloatValue { value: v });
+        let n = g.add(FloatToInt);
+        g.connect(c, "value", n, "value").unwrap();
+        n
+    };
+    let a = mk(&mut g, 7.0);
+    let b = mk(&mut g, 9.0);
+    let selc = g.add(FloatValue { value: 0.0 });
+    let sel = g.add(FloatToInt);
+    g.connect(selc, "value", sel, "value").unwrap();
+    let sw = g.add(Switch::new::<u32>(2));
+    g.connect(sel, "value", sw, "select").unwrap();
+    g.connect(a, "value", sw, "in0").unwrap();
+    g.connect(b, "value", sw, "in1").unwrap();
+    let mut e = Mira::compile(&g).unwrap();
+    assert_eq!(
+        *e.run_tick(&g)
+            .output(sw, "out")
+            .unwrap()
+            .downcast_ref::<u32>()
+            .unwrap(),
+        7
+    );
+    g.set_muted(sw, true);
+    let out = *e
+        .run_tick(&g)
+        .output(sw, "out")
+        .unwrap()
+        .downcast_ref::<u32>()
+        .unwrap();
+    assert_eq!(
+        out, 7,
+        "muted Switch<u32> passes the first data input (in0=7), not select(=0)"
+    );
+}

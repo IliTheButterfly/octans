@@ -1059,6 +1059,15 @@ impl OctansApp {
         self.body_param_edit = None;
         self.collapsed.clear();
         self.branch_tab_of.clear();
+        // Per-node editor state is keyed by NodeId — it must NOT bleed into the new scene.
+        self.node_collapsed.clear();
+        self.previewed.clear();
+        self.node_colors.clear();
+        self.node_labels.clear();
+        self.cut_stroke.clear();
+        self.pending_wire = None;
+        self.box_sel = None;
+        self.find_query.clear();
     }
 
     /// Fold one tick's results into the panels' state.

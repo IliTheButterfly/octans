@@ -115,9 +115,15 @@ fn eval_node(
     // value (Blender's internal-link inference). Outputs with no match produce nothing.
     if muted.contains(&nid) {
         let out_specs = nodes[nid].outputs();
+        let control = nodes[nid].control_ports();
         let mut outs: NodeOutputs = Vec::new();
         for o in &out_specs {
             for i in &specs {
+                // A control port (Loop count, Switch/BranchSwitch select) is not data — never
+                // route it to an output, or a muted control node would emit the selector value.
+                if control.contains(&i.name) {
+                    continue;
+                }
                 if o.ty.compatible_with(&i.ty) {
                     if let Some(v) = inmap.get(i.name) {
                         outs.push((o.name, v.clone()));

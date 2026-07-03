@@ -103,17 +103,19 @@ impl OctansApp {
             };
             let id = self.graph.add_boxed(node);
             local_to_new.push(id.0);
-            self.manual_pos.insert(
-                id.0,
-                base + eframe::egui::vec2(
-                    (i as f32 % 3.0) * 190.0,
-                    (i as f32 / 3.0).floor() * 90.0,
-                ),
-            );
+            let pos = base
+                + eframe::egui::vec2((i as f32 % 3.0) * 190.0, (i as f32 / 3.0).floor() * 90.0);
+            self.manual_pos.insert(id.0, pos);
             actions.push(EditAction::AddNode {
                 id: id.0,
                 type_id: ns.type_id.clone(),
                 config: ns.config.clone(),
+            });
+            // Record the placement too, so redo restores it (AddNode alone doesn't carry a pos).
+            actions.push(EditAction::MoveNode {
+                id: id.0,
+                before: None,
+                after: (pos.x, pos.y),
             });
         }
         // socket defaults on pasted nodes
@@ -433,6 +435,36 @@ mod splice_tests {
     use crate::scene::SceneKind;
     use crate::OctansApp;
     use octans_core::NodeId;
+
+    /// Regression (review): splicing onto a node whose target input is ALREADY fed must not lose
+    /// that pre-existing feeder on undo.
+    #[test]
+    fn splice_preserves_a_preexisting_input_feeder_on_undo() {
+        let mut app = OctansApp::from_scene(SceneKind::Diagnostics);
+        // build: src→X.image (X = invert, its image input pre-fed), plus a separate A→B image wire
+        let src = app
+            .add_node_from_catalog("octans.std.synthetic_camera")
+            .unwrap();
+        let x = app.add_node_from_catalog("octans.image.invert").unwrap();
+        assert!(app.try_connect(src, "frame", x, "image"));
+        let a = app
+            .add_node_from_catalog("octans.std.synthetic_camera")
+            .unwrap();
+        let bnode = app.add_node_from_catalog("octans.image.invert").unwrap();
+        assert!(app.try_connect(a, "frame", bnode, "image"));
+        // splice X onto the A→bnode wire (X.image is already fed by src)
+        assert!(app.splice_node_into_edge(x, a, "frame", bnode, "image"));
+        app.undo();
+        // the original src→X.image must survive
+        assert!(
+            app.graph.has_edge(src, "frame", x, "image"),
+            "pre-existing feeder into the spliced node was preserved through undo"
+        );
+        assert!(
+            app.graph.has_edge(a, "frame", bnode, "image"),
+            "A→B restored"
+        );
+    }
 
     /// Dropping a node on the cam→threshold wire splices it: cam→X and X→threshold, the direct
     /// edge gone; one undo restores the original wire and removes the splice.

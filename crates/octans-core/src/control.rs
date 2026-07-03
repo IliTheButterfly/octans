@@ -40,6 +40,9 @@ impl Node for Switch {
     fn node_type(&self) -> &'static str {
         "octans.core.switch"
     }
+    fn control_ports(&self) -> &'static [&'static str] {
+        &["select"]
+    }
     fn to_json(&self) -> serde_json::Value {
         serde_json::json!({ "elem": self.elem.id, "arity": self.in_names.len() })
     }
@@ -152,6 +155,9 @@ impl Loop {
 impl Node for Loop {
     fn node_type(&self) -> &'static str {
         "octans.core.loop"
+    }
+    fn control_ports(&self) -> &'static [&'static str] {
+        &["count"]
     }
     fn inputs(&self) -> Vec<PortSpec> {
         // A `count` input (default = the construction count) lets the iteration count be wired
@@ -323,6 +329,9 @@ impl BranchSwitch {
 impl Node for BranchSwitch {
     fn node_type(&self) -> &'static str {
         "octans.core.branch_switch"
+    }
+    fn control_ports(&self) -> &'static [&'static str] {
+        &["select"]
     }
 
     fn inputs(&self) -> Vec<PortSpec> {

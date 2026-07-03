@@ -132,5 +132,13 @@ pub trait Node: Send + Sync {
         None
     }
 
+    /// Input ports that are *control* rather than data — a `Loop`'s `count`, a `Switch`/
+    /// `BranchSwitch`'s `select`. When the node is muted (bypassed), these are excluded from the
+    /// output-passthrough candidates, so a muted control node passes the DATA payload through
+    /// rather than routing the selector/iteration value. Default: none.
+    fn control_ports(&self) -> &'static [&'static str] {
+        &[]
+    }
+
     fn process(&self, ctx: &Context, local: &mut dyn Any, inputs: &Inputs, outputs: &mut Outputs);
 }

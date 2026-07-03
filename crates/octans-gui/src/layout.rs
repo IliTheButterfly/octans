@@ -63,8 +63,10 @@ pub fn layout_with(
         let mut y = 0.0f32;
         let mut col_w = NODE_W;
         for i in (0..n).filter(|&i| levels[i] == l) {
+            // An explicit size override is authoritative for HEIGHT (so a collapsed node can
+            // shrink below its natural pin-row height); width is at least NODE_W.
             let (w, h) = match sizes.get(&i) {
-                Some(&(w, h)) => (w.max(NODE_W), h.max(node_height(&view.nodes[i]))),
+                Some(&(w, h)) => (w.max(NODE_W), h),
                 None => (NODE_W, node_height(&view.nodes[i])),
             };
             rects[i] = Rect::from_min_size(pos2(col_x, y), vec2(w, h));
