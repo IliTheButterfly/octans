@@ -134,6 +134,17 @@ pub fn register_std_factories(reg: &mut NodeRegistry) {
     reg.register("octans.core.loop_index", |_| {
         Box::new(octans_core::LoopIndex)
     });
+    reg.register("octans.core.tombstone", |_| octans_core::tombstone());
+    reg.register("octans.core.reroute", |cfg| {
+        let elem: &'static str = Box::leak(
+            cfg.get("elem")
+                .and_then(|v| v.as_str())
+                .unwrap_or("octans.f64")
+                .to_string()
+                .into_boxed_str(),
+        );
+        Box::new(Reroute::new_dyn(TypeSpec::scalar(elem)))
+    });
     // Diagnostics (generic over primitive element types).
     reg.register("octans.diag.log_fmt", |cfg| {
         Box::new(LogFmt::from_json(cfg))
@@ -209,6 +220,7 @@ pub fn register_std_catalog(cat: &mut Catalog) {
     cat.add(|| Gather::new::<f64>(2));
     cat.add(|| Scatter::new::<f64>(2));
     cat.add(|| octans_core::LoopIndex);
+    cat.add(|| Reroute::new_dyn(octans_core::TypeSpec::scalar("octans.f64")));
     // math / logic / conversions / vectors / image compositor
     register_math_catalog(cat);
     register_vector_catalog(cat);

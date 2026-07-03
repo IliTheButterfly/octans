@@ -169,6 +169,56 @@ impl Node for Math {
 }
 
 // ---------------------------------------------------------------------------
+// Reroute (typed passthrough)
+// ---------------------------------------------------------------------------
+
+/// A typed passthrough: `out = in`, like Blender's reroute dot. It's also the seed body of a
+/// freshly created loop/switch/group zone — a valid 1-in/1-out boundary you replace with real
+/// nodes.
+pub struct Reroute {
+    pub elem: octans_core::TypeSpec,
+}
+
+impl Reroute {
+    pub fn new_dyn(elem: octans_core::TypeSpec) -> Self {
+        Self { elem }
+    }
+}
+
+impl Node for Reroute {
+    fn node_type(&self) -> &'static str {
+        "octans.core.reroute"
+    }
+    fn to_json(&self) -> serde_json::Value {
+        serde_json::json!({ "elem": self.elem.id })
+    }
+    fn param_schema(&self) -> Option<octans_core::ParamSchema> {
+        Some(octans_core::ParamSchema {
+            fields: vec![octans_core::ParamField {
+                name: "elem",
+                doc: "Type passing through.",
+                kind: octans_core::ParamKind::TypeId,
+            }],
+        })
+    }
+    fn inputs(&self) -> Vec<PortSpec> {
+        vec![PortSpec::new("in", self.elem.clone())]
+    }
+    fn outputs(&self) -> Vec<PortSpec> {
+        vec![PortSpec::new("out", self.elem.clone())]
+    }
+    fn process(
+        &self,
+        _ctx: &Context,
+        _local: &mut dyn Any,
+        inputs: &Inputs,
+        outputs: &mut Outputs,
+    ) {
+        outputs.set_value("out", inputs.value("in").clone());
+    }
+}
+
+// ---------------------------------------------------------------------------
 // Boolean logic & comparison
 // ---------------------------------------------------------------------------
 

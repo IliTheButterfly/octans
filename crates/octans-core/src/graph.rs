@@ -16,7 +16,15 @@ pub const TOMBSTONE_TYPE: &str = "octans.core.tombstone";
 
 /// A removed node's placeholder: no ports, does nothing. Replacing a removed node with this keeps
 /// every other `NodeId` valid (they are positional indices), so deletion never renumbers.
-struct Tombstone;
+pub(crate) struct Tombstone;
+
+/// Build a tombstone node (a portless no-op). Public so a `NodeRegistry` can register a factory
+/// for [`TOMBSTONE_TYPE`] — otherwise a saved graph that ever had a node deleted couldn't load
+/// back (the tombstone slot must survive to keep positional `NodeId`s stable).
+pub fn tombstone() -> Box<dyn Node> {
+    Box::new(Tombstone)
+}
+
 impl Node for Tombstone {
     fn node_type(&self) -> &'static str {
         TOMBSTONE_TYPE

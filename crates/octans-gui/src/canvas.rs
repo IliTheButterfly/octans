@@ -819,13 +819,38 @@ impl OctansApp {
         if let Some(id) = drag_stopped {
             if let Some((sid, before)) = self.drag_start.take() {
                 if sid == id.0 {
-                    let after = self.layout.rects[id.0].min;
-                    if before != Some(after) {
-                        self.push_edit(crate::history::EditAction::MoveNode {
-                            id: id.0,
-                            before: before.map(|p| (p.x, p.y)),
-                            after: (after.x, after.y),
-                        });
+                    // Dropped ONTO a container (a different composite's box)? Absorb it into
+                    // that container's body (Blender: drag a node into a zone).
+                    let center = self.layout.rects[id.0].center();
+                    let target = self
+                        .containers
+                        .keys()
+                        .copied()
+                        .filter(|&c| c != id.0)
+                        .find(|&c| self.layout.rects.get(c).is_some_and(|r| r.contains(center)));
+                    if let Some(c) = target {
+                        if self.absorb_into_container(c, id.0) {
+                            // absorb records its own compound edit + rebuilds
+                        } else if let Some((x, y)) =
+                            before.map(|p| (p.x, p.y)).or(Some((center.x, center.y)))
+                        {
+                            // refused (e.g. a composite) — leave it where dropped, record the move
+                            let after = self.layout.rects[id.0].min;
+                            self.push_edit(crate::history::EditAction::MoveNode {
+                                id: id.0,
+                                before: Some((x, y)),
+                                after: (after.x, after.y),
+                            });
+                        }
+                    } else {
+                        let after = self.layout.rects[id.0].min;
+                        if before != Some(after) {
+                            self.push_edit(crate::history::EditAction::MoveNode {
+                                id: id.0,
+                                before: before.map(|p| (p.x, p.y)),
+                                after: (after.x, after.y),
+                            });
+                        }
                     }
                 }
             }

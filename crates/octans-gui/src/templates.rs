@@ -270,6 +270,11 @@ impl OctansApp {
             }
             Box::new(builder.build())
         });
+        let (t, b) = (tpls.clone(), base.clone());
+        facs.register("octans.core.group", move |cfg| {
+            let names = cfg_branches(cfg);
+            Box::new(octans_core::GroupNode::group(&tpl(&t, &names[0], &b)))
+        });
         let (t, b) = (tpls, base);
         facs.register("octans.core.branch_switch", move |cfg| {
             let names = cfg_branches(cfg);
@@ -280,6 +285,28 @@ impl OctansApp {
             Box::new(builder.build())
         });
         facs
+    }
+
+    /// Create a fresh, minimal template (one typed reroute, 1-in/1-out boundary) and place a
+    /// composite of `kind` over it — how loops/switches/groups exist BEFORE any template does.
+    /// Open it (⛶/Tab) or drop nodes into it to build the body.
+    pub fn add_blank_zone(&mut self, kind: &str) {
+        self.template_counter += 1;
+        let name = format!("group{}", self.template_counter);
+        let spec: octans_core::BodySpec = serde_json::from_value(serde_json::json!({
+            "nodes": [ { "type": "octans.core.reroute", "config": { "elem": "octans.f64" } } ],
+            "edges": [],
+            "inputs":  [ { "name": "value", "node": 0, "port": "in" } ],
+            "outputs": [ { "name": "value", "node": 0, "port": "out" } ],
+        }))
+        .expect("blank body is valid");
+        self.templates.push((name, spec));
+        let idx = self.templates.len() - 1;
+        match kind {
+            "branch_switch" => self.add_branch_switch(idx, idx),
+            "strategy" => self.add_strategy(idx, idx),
+            k => self.add_composite(k, idx),
+        }
     }
 
     pub(crate) fn build_composite(
@@ -300,6 +327,7 @@ impl OctansApp {
             match kind {
                 "map" => Some(Box::new(Map::group(&tpl))),
                 "loop" => Some(Box::new(Loop::group(count, &tpl))),
+                "group" => Some(Box::new(octans_core::GroupNode::group(&tpl))),
                 _ => None,
             }
         }))
@@ -533,11 +561,18 @@ impl OctansApp {
                     spec.outputs.len()
                 ));
                 if ui
-                    .small_button("➕")
-                    .on_hover_text("inline an instance")
+                    .small_button("▣")
+                    .on_hover_text("place as ONE group node (Tab opens it)")
                     .clicked()
                 {
                     action = Some(("group", i));
+                }
+                if ui
+                    .small_button("⇩")
+                    .on_hover_text("inline the nodes into the canvas (as a zone frame)")
+                    .clicked()
+                {
+                    action = Some(("inline", i));
                 }
                 if ui
                     .small_button("∥ map")
@@ -635,7 +670,7 @@ impl OctansApp {
             self.capture_selection();
         }
         match action {
-            Some(("group", i)) => self.instantiate_template(i),
+            Some(("inline", i)) => self.instantiate_template(i),
             Some((kind, i)) => self.add_composite(kind, i),
             None => {}
         }

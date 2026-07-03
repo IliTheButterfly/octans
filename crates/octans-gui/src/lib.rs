@@ -740,13 +740,6 @@ impl OctansApp {
             self.rebuild_after_edit();
             return;
         }
-        let Some((type_id, config)) = self
-            .graph
-            .node(id)
-            .map(|n| (n.node_type().to_string(), n.to_json()))
-        else {
-            return;
-        };
         let edges: Vec<history::EdgeRec> = self
             .graph
             .edges()
@@ -761,6 +754,38 @@ impl OctansApp {
             })
             .collect();
         let pos = self.manual_pos.get(&id.0).map(|p| (p.x, p.y));
+
+        // Composites carry no serde config, so a plain DeleteNode couldn't restore them on undo,
+        // and their composite_branches/strategies bookkeeping must be dropped too (else a later
+        // template edit resurrects the tombstoned slot). Route them to a composite-aware delete.
+        if let Some(info) = self.composite_branches.get(&id.0).cloned() {
+            self.push_edit(history::EditAction::DeleteComposite {
+                id: id.0,
+                info,
+                edges,
+                pos,
+            });
+            self.graph.remove_node(id);
+            self.manual_pos.remove(&id.0);
+            self.strategies.retain(|(n, _)| n.0 != id.0);
+            self.composite_branches.remove(&id.0);
+            self.sel_set.remove(&id.0);
+            self.collapsed.remove(&id.0);
+            self.branch_tab_of.remove(&id.0);
+            if self.selected == Some(id) {
+                self.selected = None;
+            }
+            self.rebuild_after_edit();
+            return;
+        }
+
+        let Some((type_id, config)) = self
+            .graph
+            .node(id)
+            .map(|n| (n.node_type().to_string(), n.to_json()))
+        else {
+            return;
+        };
         self.push_edit(history::EditAction::DeleteNode {
             id: id.0,
             type_id,
@@ -939,7 +964,9 @@ impl OctansApp {
                     ("Delete", "delete the selected node"),
                     ("Ctrl+D", "duplicate the selected node"),
                     ("Ctrl+Z / Ctrl+Shift+Z", "undo / redo"),
-                    ("🎨 palette", "add nodes plain, configure after in 🔧 (Blender-style); templates → group / ∥ map / 🔁 loop / ⚖ strategy / 🔀 branch switch"),
+                    ("🎨 palette", "add nodes plain, configure after in 🔧 (Blender-style); ➕ blank ▣ group / 🔁 loop / 🔀 switch / ⚖ strategy / ∥ map need no template"),
+                    ("▣ group", "a group is ONE movable node — Tab opens it; 🔧 has an interface editor to add/rename/remove its inputs & outputs"),
+                    ("drop node onto a container", "absorbs it into that loop/switch/group's body (rewire inside via ⛶); one undo"),
                     ("🔧 properties", "EVERYTHING is editable: schema widgets (lists get ➕/✕/↑), loop iterations, branch add/remove/swap, gather/switch type & arity, feedback type + initial, LogFmt fields"),
                     ("group frames", "instantiated templates draw a labeled frame; 'peek inside' previews a template's body"),
                     ("🔀 branch switch", "select a branch-switch node → inspector shows its branches as TABS; the `select` socket picks which runs"),

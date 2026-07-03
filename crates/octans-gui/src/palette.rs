@@ -112,14 +112,20 @@ impl OctansApp {
             self.add_node_from_catalog(type_id);
         }
         if let Some(type_id) = structural {
-            if type_id == "feedback" {
-                self.add_feedback_ui();
-            } else {
-                let cfg = serde_json::json!({
-                    "elem": self.palette_elem,
-                    "arity": self.palette_arity,
-                });
-                self.add_node_with_config(type_id, cfg);
+            match type_id {
+                "feedback" => self.add_feedback_ui(),
+                // Blank composites: create an empty template and place a zone over it, so
+                // loops/switches/groups exist BEFORE any template does.
+                "group" | "loop" | "branch_switch" | "strategy" | "map" => {
+                    self.add_blank_zone(type_id)
+                }
+                _ => {
+                    let cfg = serde_json::json!({
+                        "elem": self.palette_elem,
+                        "arity": self.palette_arity,
+                    });
+                    self.add_node_with_config(type_id, cfg);
+                }
             }
         }
     }

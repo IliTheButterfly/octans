@@ -7,8 +7,28 @@
 
 use crate::history::{EdgeRec, EditAction};
 use crate::{CompositeInfo, OctansApp};
+
+/// A pending interface change: the new body spec + the boundary renames it introduces
+/// `(is_input, old, new)`.
+type InterfaceChange = (octans_core::BodySpec, Vec<(bool, String, String)>);
 use eframe::egui::{self, Color32};
 use octans_core::{NodeId, TypeSpec, Value};
+
+/// A boundary name not already used on either side of the interface (`value`, `value_2`, …).
+fn unique_boundary(
+    inputs: &[octans_core::BoundarySpec],
+    outputs: &[octans_core::BoundarySpec],
+    base: &str,
+) -> String {
+    let taken = |n: &str| inputs.iter().any(|b| b.name == n) || outputs.iter().any(|b| b.name == n);
+    if !taken(base) {
+        return base.to_string();
+    }
+    (2..)
+        .map(|i| format!("{base}_{i}"))
+        .find(|n| !taken(n))
+        .unwrap()
+}
 
 impl OctansApp {
     /// Rebuild composite `id` to match `info` (kind stays, branches/count may differ), pruning
@@ -66,6 +86,108 @@ impl OctansApp {
                 );
             }
         }
+    }
+
+    /// Absorb a canvas node INTO a container: append it (type + config, disconnected) to the
+    /// container's backing template and remove it from the outer graph — one compound undo. Its
+    /// outer wires are dropped (rewire inside via the fullscreen editor). Composites and feedback
+    /// ends are refused (they aren't plain serde nodes).
+    pub(crate) fn absorb_into_container(&mut self, container: usize, node: usize) -> bool {
+        if node == container
+            || self.composite_branches.contains_key(&node)
+            || self.graph.feedback_details(NodeId(node)).is_some()
+        {
+            return false;
+        }
+        let Some(info) = self.composite_branches.get(&container).cloned() else {
+            return false;
+        };
+        let tab = self
+            .branch_tab_of
+            .get(&container)
+            .copied()
+            .unwrap_or(0)
+            .min(info.branches.len().saturating_sub(1));
+        let Some(tname) = info.branches.get(tab).cloned() else {
+            return false;
+        };
+        let Some(before_spec) = self
+            .templates
+            .iter()
+            .find(|(n, _)| *n == tname)
+            .map(|(_, s)| s.clone())
+        else {
+            return false;
+        };
+        let Some((type_id, config)) = self
+            .graph
+            .node(NodeId(node))
+            .map(|n| (n.node_type().to_string(), n.to_json()))
+        else {
+            return false;
+        };
+        // Refuse types the template factory can't rebuild (composites/reroute w/o registration
+        // are fine; anything with a serde factory is fine — check by trying).
+        if self.node_registry.build(&type_id, &config).is_none()
+            && self.catalog.make(&type_id).is_none()
+        {
+            self.edit_error = Some(format!("can't absorb `{type_id}` (no factory)"));
+            return false;
+        }
+        let mut after_spec = before_spec.clone();
+        after_spec.nodes.push(octans_core::NodeSpec {
+            type_id: type_id.clone(),
+            config: config.clone(),
+        });
+        if octans_core::GroupTemplate::from_spec(
+            &tname,
+            after_spec.clone(),
+            self.node_registry.clone(),
+            self.graph.registry(),
+        )
+        .is_err()
+        {
+            self.edit_error = Some("absorb failed: template no longer lowers".into());
+            return false;
+        }
+
+        let edges: Vec<EdgeRec> = self
+            .graph
+            .edges()
+            .filter(|e| e.from.0 == node || e.to.0 == node)
+            .map(|e| {
+                (
+                    e.from.0,
+                    e.from_port.to_string(),
+                    e.to.0,
+                    e.to_port.to_string(),
+                )
+            })
+            .collect();
+        let pos = self.manual_pos.get(&node).map(|p| (p.x, p.y));
+        let compound = EditAction::Compound(vec![
+            EditAction::TemplateEdit {
+                name: tname.clone(),
+                before: Some(before_spec),
+                after: Some(after_spec),
+            },
+            EditAction::DeleteNode {
+                id: node,
+                type_id,
+                config,
+                edges,
+                pos,
+            },
+        ]);
+        self.apply_compound(compound);
+        self.io_status = Some(format!("absorbed node into `{tname}` — wire it in ⛶"));
+        true
+    }
+
+    /// Apply a compound edit forward and record it as one undo step.
+    fn apply_compound(&mut self, action: EditAction) {
+        self.apply_edit_public(&action, true);
+        self.push_edit(action);
     }
 
     /// The composite section of the properties panel: kind, loop count, backing template(s) with
@@ -172,7 +294,237 @@ impl OctansApp {
         if let Some(a) = after {
             self.apply_composite_edit(sel.0, a);
         }
+
+        // The INTERFACE editor: rename/add/remove the group's boundary inputs & outputs (only
+        // meaningful when the selected branch's template exists).
+        let tab = self
+            .branch_tab_of
+            .get(&sel.0)
+            .copied()
+            .unwrap_or(0)
+            .min(info.branches.len().saturating_sub(1));
+        if let Some(tname) = info.branches.get(tab).cloned() {
+            self.interface_editor(ui, &tname);
+        }
         ui.separator();
+    }
+
+    /// Add/remove/rename a template's boundary inputs & outputs — the group "interface" panel.
+    /// Renames migrate the composite's graph edges (undoably); adds expose an unexposed inner
+    /// port; removes drop the boundary (its wires orphan).
+    pub(crate) fn interface_editor(&mut self, ui: &mut egui::Ui, tname: &str) {
+        let Some(spec) = self
+            .templates
+            .iter()
+            .find(|(n, _)| n == tname)
+            .map(|(_, s)| s.clone())
+        else {
+            return;
+        };
+        ui.label(egui::RichText::new("interface").small().strong());
+
+        // Which inner ports are still unexposed (candidates for a new boundary)?
+        let built: Vec<Option<Box<dyn octans_core::Node>>> = spec
+            .nodes
+            .iter()
+            .map(|ns| self.node_registry.build(&ns.type_id, &ns.config))
+            .collect();
+        let mut avail_in: Vec<(usize, String)> = Vec::new();
+        let mut avail_out: Vec<(usize, String)> = Vec::new();
+        for (i, node) in built.iter().enumerate() {
+            let Some(node) = node else { continue };
+            for p in node.inputs() {
+                let exposed = spec.inputs.iter().any(|b| b.node == i && b.port == p.name);
+                let fed = spec.edges.iter().any(|e| e.to == i && e.to_port == p.name);
+                if !exposed && !fed {
+                    avail_in.push((i, p.name.to_string()));
+                }
+            }
+            for p in node.outputs() {
+                let exposed = spec.outputs.iter().any(|b| b.node == i && b.port == p.name);
+                if !exposed {
+                    avail_out.push((i, p.name.to_string()));
+                }
+            }
+        }
+
+        let mut edit: Option<InterfaceChange> = None;
+
+        // inputs
+        for (idx, b) in spec.inputs.iter().enumerate() {
+            let mut nm = b.name.clone();
+            ui.horizontal(|ui| {
+                ui.small("‹in");
+                if ui
+                    .add(egui::TextEdit::singleline(&mut nm).desired_width(120.0))
+                    .changed()
+                    && !nm.is_empty()
+                    && nm != b.name
+                    && !spec.inputs.iter().any(|o| o.name == nm)
+                {
+                    let mut s = spec.clone();
+                    let old = s.inputs[idx].name.clone();
+                    s.inputs[idx].name = nm.clone();
+                    edit = Some((s, vec![(true, old, nm.clone())]));
+                }
+                if spec.inputs.len() > 1 && ui.small_button("✕").clicked() {
+                    let mut s = spec.clone();
+                    s.inputs.remove(idx);
+                    edit = Some((s, vec![]));
+                }
+            });
+        }
+        if !avail_in.is_empty() {
+            ui.menu_button("➕ input", |ui| {
+                for (node, port) in &avail_in {
+                    if ui.button(format!("#{node} · {port}")).clicked() {
+                        let mut s = spec.clone();
+                        let base = port.clone();
+                        let name = unique_boundary(&s.inputs, &s.outputs, &base);
+                        s.inputs.push(octans_core::BoundarySpec {
+                            name,
+                            node: *node,
+                            port: port.clone(),
+                        });
+                        edit = Some((s, vec![]));
+                        ui.close_menu();
+                    }
+                }
+            });
+        }
+        // outputs
+        for (idx, b) in spec.outputs.iter().enumerate() {
+            let mut nm = b.name.clone();
+            ui.horizontal(|ui| {
+                ui.small("out›");
+                if ui
+                    .add(egui::TextEdit::singleline(&mut nm).desired_width(120.0))
+                    .changed()
+                    && !nm.is_empty()
+                    && nm != b.name
+                    && !spec.outputs.iter().any(|o| o.name == nm)
+                {
+                    let mut s = spec.clone();
+                    let old = s.outputs[idx].name.clone();
+                    s.outputs[idx].name = nm.clone();
+                    edit = Some((s, vec![(false, old, nm.clone())]));
+                }
+                if spec.outputs.len() > 1 && ui.small_button("✕").clicked() {
+                    let mut s = spec.clone();
+                    s.outputs.remove(idx);
+                    edit = Some((s, vec![]));
+                }
+            });
+        }
+        if !avail_out.is_empty() {
+            ui.menu_button("➕ output", |ui| {
+                for (node, port) in &avail_out {
+                    if ui.button(format!("#{node} · {port}")).clicked() {
+                        let mut s = spec.clone();
+                        let base = port.clone();
+                        let name = unique_boundary(&s.inputs, &s.outputs, &base);
+                        s.outputs.push(octans_core::BoundarySpec {
+                            name,
+                            node: *node,
+                            port: port.clone(),
+                        });
+                        edit = Some((s, vec![]));
+                        ui.close_menu();
+                    }
+                }
+            });
+        }
+
+        if let Some((new_spec, renames)) = edit {
+            self.apply_interface_edit(tname, new_spec, renames);
+        }
+    }
+
+    /// Apply an interface change to a template, undoably (migrating composite edges on rename).
+    pub(crate) fn apply_interface_edit(
+        &mut self,
+        tname: &str,
+        after: octans_core::BodySpec,
+        renames: Vec<(bool, String, String)>,
+    ) {
+        if let Err(e) = octans_core::GroupTemplate::from_spec(
+            tname,
+            after.clone(),
+            self.node_registry.clone(),
+            self.graph.registry(),
+        ) {
+            self.edit_error = Some(format!("interface edit failed: {e:?}"));
+            return;
+        }
+        let Some(before) = self
+            .templates
+            .iter()
+            .find(|(n, _)| n == tname)
+            .map(|(_, s)| s.clone())
+        else {
+            return;
+        };
+        self.push_edit(EditAction::InterfaceEdit {
+            name: tname.to_string(),
+            before,
+            after: after.clone(),
+            renames: renames.clone(),
+        });
+        if let Some(slot) = self.templates.iter_mut().find(|(n, _)| n == tname) {
+            slot.1 = after;
+        }
+        self.rebuild_composites_using(tname);
+        let ids: Vec<usize> = self
+            .composite_branches
+            .iter()
+            .filter(|(_, i)| i.branches.iter().any(|b| b == tname))
+            .map(|(id, _)| *id)
+            .collect();
+        for cid in ids {
+            for (is_input, old, new) in &renames {
+                self.migrate_composite_edge(cid, *is_input, old, new);
+            }
+        }
+        self.edit_error = None;
+    }
+
+    /// Rename the port on every graph edge touching composite `cid` from `old` to `new` (input
+    /// side = edges INTO the node; output side = edges OUT of it).
+    pub(crate) fn migrate_composite_edge(
+        &mut self,
+        cid: usize,
+        is_input: bool,
+        old: &str,
+        new: &str,
+    ) {
+        let moves: Vec<(usize, String, usize, String)> = self
+            .graph
+            .edges()
+            .filter(|e| {
+                if is_input {
+                    e.to.0 == cid && e.to_port == old
+                } else {
+                    e.from.0 == cid && e.from_port == old
+                }
+            })
+            .map(|e| {
+                (
+                    e.from.0,
+                    e.from_port.to_string(),
+                    e.to.0,
+                    e.to_port.to_string(),
+                )
+            })
+            .collect();
+        for (f, fp, t, tp) in moves {
+            self.graph.remove_edge(NodeId(f), &fp, NodeId(t), &tp);
+            let (nf, nfp, nt, ntp) = if is_input {
+                (f, fp, t, new.to_string())
+            } else {
+                (f, new.to_string(), t, tp)
+            };
+            let _ = self.graph.connect(NodeId(nf), &nfp, NodeId(nt), &ntp);
+        }
     }
 
     /// The feedback (z⁻¹) section: element type + initial value, applied by rebuilding the pair
@@ -707,5 +1059,273 @@ mod nary_regression {
             .set_input_default(NodeId(sw), "select", Value::new(7u32));
         let t = app.engine.as_mut().unwrap().run_tick(&app.graph);
         assert!(t.ok(), "select clamps: {:?}", t.faults);
+    }
+}
+
+#[cfg(test)]
+mod review_regressions {
+    use crate::scene::SceneKind;
+    use crate::OctansApp;
+    use octans_core::NodeId;
+
+    /// [high] A graph that has ever had a node deleted must still save→load: the tombstone slot
+    /// is serialized (positional NodeIds), so a factory for it must exist.
+    #[test]
+    fn deleted_node_survives_save_load() {
+        let path = std::env::temp_dir().join("octans_tombstone_roundtrip.json");
+        let mut app = OctansApp::from_scene(SceneKind::Diagnostics);
+        let n = app.graph.node_count();
+        app.delete_node(NodeId(1)); // threshold
+        assert_eq!(app.graph.node_count(), n, "tombstoned, not renumbered");
+        app.graph_path = path.to_string_lossy().into_owned();
+        app.save_graph();
+        assert!(app.io_status.as_deref().unwrap_or("").starts_with("saved"));
+
+        let mut app2 = OctansApp::from_scene(SceneKind::Tracker);
+        app2.graph_path = app.graph_path.clone();
+        app2.load_graph();
+        let _ = std::fs::remove_file(&app.graph_path);
+        assert!(
+            app2.io_status
+                .as_deref()
+                .unwrap_or("")
+                .starts_with("loaded"),
+            "load must not fail on the tombstone: {:?}",
+            app2.io_status
+        );
+        assert_eq!(app2.graph.node_count(), n);
+    }
+
+    /// [medium] Deleting a composite drops its composite_branches entry (else a later template
+    /// edit replace_nodes the tombstoned slot back to life), and [medium] undo restores it.
+    #[test]
+    fn composite_delete_clears_bookkeeping_and_undoes() {
+        let mut app = OctansApp::from_scene(SceneKind::Loops);
+        let fib = app
+            .graph
+            .nodes()
+            .find(|(_, n)| n.node_type() == "octans.core.loop")
+            .map(|(id, _)| id)
+            .unwrap();
+        assert!(app.composite_branches.contains_key(&fib.0));
+
+        app.delete_node(fib);
+        assert!(
+            !app.composite_branches.contains_key(&fib.0),
+            "composite bookkeeping dropped"
+        );
+        assert_eq!(
+            app.graph.node(fib).unwrap().node_type(),
+            octans_core::TOMBSTONE_TYPE
+        );
+
+        // a template edit must NOT resurrect the deleted node
+        let spec = app
+            .templates
+            .iter()
+            .find(|(n, _)| n == "fib")
+            .map(|(_, s)| s.clone())
+            .unwrap();
+        app.set_template_undoable("fib", spec, false);
+        assert_eq!(
+            app.graph.node(fib).unwrap().node_type(),
+            octans_core::TOMBSTONE_TYPE,
+            "deleted composite stays dead"
+        );
+
+        // undo the template edit, then undo the delete → composite restored and ticks
+        app.undo(); // template edit
+        app.undo(); // delete
+        assert!(app.composite_branches.contains_key(&fib.0), "delete undone");
+        assert_eq!(app.graph.node(fib).unwrap().node_type(), "octans.core.loop");
+        let t = app.engine.as_mut().unwrap().run_tick(&app.graph);
+        assert_eq!(
+            t.output(fib, "s").and_then(|v| v.downcast_ref::<f64>()),
+            Some(&5.0),
+            "restored loop computes again"
+        );
+    }
+}
+
+#[cfg(test)]
+mod interface_tests {
+    use crate::scene::SceneKind;
+    use crate::OctansApp;
+
+    /// Renaming a group's boundary renames the group node's port AND migrates the graph edge
+    /// wired to it (so the wire doesn't orphan); undo restores the old name and the wire.
+    #[test]
+    fn rename_boundary_migrates_edges_and_undoes() {
+        let mut app = OctansApp::from_scene(SceneKind::Diagnostics);
+        // a blank group: reroute body, boundary "value" in/out (f64)
+        app.add_blank_zone("group");
+        let grp = app
+            .graph
+            .nodes()
+            .find(|(_, n)| n.node_type() == "octans.core.group")
+            .map(|(id, _)| id)
+            .unwrap();
+        assert!(app
+            .graph
+            .node(grp)
+            .unwrap()
+            .inputs()
+            .iter()
+            .any(|p| p.name == "value"));
+
+        // wire a source into the group's "value" input
+        let src = app
+            .add_node_with_config("octans.math.value", serde_json::json!({ "value": 1.0 }))
+            .unwrap();
+        assert!(app.try_connect(src, "value", grp, "value"));
+        assert!(app.graph.has_edge(src, "value", grp, "value"));
+
+        // rename boundary "value" → "x"
+        let mut spec = app.templates.iter().last().map(|(_, s)| s.clone()).unwrap();
+        let tname = app.templates.last().map(|(n, _)| n.clone()).unwrap();
+        spec.inputs[0].name = "x".into();
+        app.apply_interface_edit(&tname, spec, vec![(true, "value".into(), "x".into())]);
+        assert!(app.edit_error.is_none(), "{:?}", app.edit_error);
+
+        // the group's port is now "x" and the wire followed it
+        assert!(app
+            .graph
+            .node(grp)
+            .unwrap()
+            .inputs()
+            .iter()
+            .any(|p| p.name == "x"));
+        assert!(
+            app.graph.has_edge(src, "value", grp, "x"),
+            "edge migrated to new port"
+        );
+        assert!(!app.graph.has_edge(src, "value", grp, "value"));
+
+        app.undo();
+        assert!(
+            app.graph.has_edge(src, "value", grp, "value"),
+            "undo restored the wire+name"
+        );
+    }
+
+    /// Adding an interface output exposes an unexposed inner port; the group node grows a port.
+    #[test]
+    fn add_interface_output_exposes_inner_port() {
+        let mut app = OctansApp::from_scene(SceneKind::Diagnostics);
+        app.add_blank_zone("group");
+        let grp = app
+            .graph
+            .nodes()
+            .find(|(_, n)| n.node_type() == "octans.core.group")
+            .map(|(id, _)| id)
+            .unwrap();
+        let tname = app.templates.last().map(|(n, _)| n.clone()).unwrap();
+        // the reroute already exposes its only out; add another node to have an unexposed port
+        let mut spec = app.templates.last().map(|(_, s)| s.clone()).unwrap();
+        spec.nodes.push(octans_core::NodeSpec {
+            type_id: "octans.math.value".into(),
+            config: serde_json::json!({ "value": 7.0 }),
+        });
+        app.set_template_undoable(&tname, spec.clone(), false);
+        // expose node #1's "value" output as a new boundary "value_2"
+        let mut s2 = app
+            .templates
+            .iter()
+            .find(|(n, _)| *n == tname)
+            .map(|(_, s)| s.clone())
+            .unwrap();
+        s2.outputs.push(octans_core::BoundarySpec {
+            name: "extra".into(),
+            node: 1,
+            port: "value".into(),
+        });
+        let out_before = app.graph.node(grp).unwrap().outputs().len();
+        app.apply_interface_edit(&tname, s2, vec![]);
+        assert!(app.edit_error.is_none(), "{:?}", app.edit_error);
+        assert_eq!(app.graph.node(grp).unwrap().outputs().len(), out_before + 1);
+        assert!(app
+            .graph
+            .node(grp)
+            .unwrap()
+            .outputs()
+            .iter()
+            .any(|p| p.name == "extra"));
+    }
+}
+
+#[cfg(test)]
+mod absorb_tests {
+    use crate::scene::SceneKind;
+    use crate::OctansApp;
+    use octans_core::NodeId;
+
+    /// Dropping a canvas node into a container absorbs it: the template grows by one node, the
+    /// outer node is tombstoned, and one undo reverses BOTH (compound).
+    #[test]
+    fn absorb_node_into_container_is_one_undo() {
+        let mut app = OctansApp::from_scene(SceneKind::Diagnostics);
+        app.add_blank_zone("loop");
+        let lp = app
+            .graph
+            .nodes()
+            .find(|(_, n)| n.node_type() == "octans.core.loop")
+            .map(|(id, _)| id)
+            .unwrap();
+        let tname = app.templates.last().map(|(n, _)| n.clone()).unwrap();
+        let body_before = app
+            .templates
+            .iter()
+            .find(|(n, _)| *n == tname)
+            .map(|(_, s)| s.nodes.len())
+            .unwrap();
+
+        let extra = app
+            .add_node_with_config("octans.math.value", serde_json::json!({ "value": 3.0 }))
+            .unwrap();
+        assert!(app.absorb_into_container(lp.0, extra.0));
+
+        // template grew, outer node tombstoned
+        let body_after = app
+            .templates
+            .iter()
+            .find(|(n, _)| *n == tname)
+            .map(|(_, s)| s.nodes.len())
+            .unwrap();
+        assert_eq!(body_after, body_before + 1, "template absorbed the node");
+        assert_eq!(
+            app.graph.node(extra).unwrap().node_type(),
+            octans_core::TOMBSTONE_TYPE,
+            "outer node removed"
+        );
+
+        app.undo();
+        assert_eq!(
+            app.templates
+                .iter()
+                .find(|(n, _)| *n == tname)
+                .map(|(_, s)| s.nodes.len())
+                .unwrap(),
+            body_before,
+            "template shrank back"
+        );
+        assert_eq!(
+            app.graph.node(extra).unwrap().node_type(),
+            "octans.math.value",
+            "outer node restored — one compound undo did both"
+        );
+    }
+
+    /// A composite can't be absorbed into another (not a plain serde node) — refused, no change.
+    #[test]
+    fn absorbing_a_composite_is_refused() {
+        let mut app = OctansApp::from_scene(SceneKind::Loops);
+        let loops: Vec<NodeId> = app
+            .graph
+            .nodes()
+            .filter(|(_, n)| n.node_type() == "octans.core.loop")
+            .map(|(id, _)| id)
+            .collect();
+        assert!(loops.len() >= 2);
+        assert!(!app.absorb_into_container(loops[0].0, loops[1].0));
     }
 }

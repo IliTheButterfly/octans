@@ -62,7 +62,8 @@ pub(crate) fn kind_icon(kind: &str) -> &'static str {
         "map" => "∥",
         "strategy" => "⚖",
         "branch_switch" => "🔀",
-        _ => "▣",
+        "group" => "▣",
+        _ => "◈",
     }
 }
 

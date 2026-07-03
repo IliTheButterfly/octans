@@ -118,6 +118,31 @@ pub enum EditAction {
         count: usize,
         template_b: Option<String>,
     },
+    /// Several edits applied as ONE undo step (e.g. absorbing a canvas node into a container:
+    /// the template grows AND the outer node is removed together). Forward applies in order;
+    /// undo reverses in reverse order.
+    Compound(Vec<EditAction>),
+    /// A template's boundary INTERFACE changed (ports added/removed/renamed). Like `TemplateEdit`
+    /// it swaps the spec + rebuilds composites, but it also migrates the graph edges of every
+    /// composite using the template across the renames (a renamed boundary renames the
+    /// composite's port, which would otherwise orphan its wires). `renames` is
+    /// `(is_input, old_name, new_name)`.
+    InterfaceEdit {
+        name: String,
+        before: octans_core::BodySpec,
+        after: octans_core::BodySpec,
+        renames: Vec<(bool, String, String)>,
+    },
+    /// A composite (loop/switch/strategy/group/map) node was deleted. Forward tombstones it and
+    /// drops its `composite_branches`/`strategies` bookkeeping; undo rebuilds it from `info`
+    /// (composites carry no serde config, so a plain `DeleteNode` couldn't restore them) and
+    /// reconnects its edges.
+    DeleteComposite {
+        id: usize,
+        info: crate::CompositeInfo,
+        edges: Vec<EdgeRec>,
+        pos: Option<(f32, f32)>,
+    },
 }
 
 impl OctansApp {
@@ -156,8 +181,24 @@ impl OctansApp {
         }
     }
 
+    /// Apply an edit forward/backward without recording it (Compound sub-application uses this).
+    pub(crate) fn apply_edit_public(&mut self, a: &EditAction, forward: bool) {
+        self.apply_edit(a, forward);
+    }
+
     fn apply_edit(&mut self, a: &EditAction, forward: bool) {
         match a {
+            EditAction::Compound(actions) => {
+                if forward {
+                    for sub in actions {
+                        self.apply_edit(sub, true);
+                    }
+                } else {
+                    for sub in actions.iter().rev() {
+                        self.apply_edit(sub, false);
+                    }
+                }
+            }
             EditAction::AddNode {
                 id,
                 type_id,
@@ -424,6 +465,58 @@ impl OctansApp {
                     self.manual_pos.remove(id);
                     self.strategies.retain(|(n, _)| n.0 != *id);
                     self.composite_branches.remove(id);
+                }
+            }
+            EditAction::InterfaceEdit {
+                name,
+                before,
+                after,
+                renames,
+            } => {
+                let spec = if forward { after } else { before };
+                if let Some(slot) = self.templates.iter_mut().find(|(n, _)| n == name) {
+                    slot.1 = spec.clone();
+                } else {
+                    self.templates.push((name.clone(), spec.clone()));
+                }
+                self.rebuild_composites_using(&name.clone());
+                // Migrate the graph edges of every composite using this template across the
+                // renames (forward: old→new; undo: new→old).
+                let ids: Vec<usize> = self
+                    .composite_branches
+                    .iter()
+                    .filter(|(_, i)| i.branches.iter().any(|b| b == name))
+                    .map(|(id, _)| *id)
+                    .collect();
+                for cid in ids {
+                    for (is_input, old, new) in renames {
+                        let (from, to) = if forward { (old, new) } else { (new, old) };
+                        self.migrate_composite_edge(cid, *is_input, from, to);
+                    }
+                }
+            }
+            EditAction::DeleteComposite {
+                id,
+                info,
+                edges,
+                pos,
+            } => {
+                if forward {
+                    self.graph.remove_node(NodeId(*id));
+                    self.manual_pos.remove(id);
+                    self.strategies.retain(|(n, _)| n.0 != *id);
+                    self.composite_branches.remove(id);
+                } else {
+                    // rebuild_composite_node re-inserts composite_branches + (for strategy) the
+                    // handle, into the same tombstoned slot.
+                    if self.rebuild_composite_node(*id, info).is_some() {
+                        for (f, fp, t, tp) in edges {
+                            let _ = self.graph.connect(NodeId(*f), fp, NodeId(*t), tp);
+                        }
+                        if let Some((x, y)) = pos {
+                            self.manual_pos.insert(*id, egui::pos2(*x, *y));
+                        }
+                    }
                 }
             }
         }
