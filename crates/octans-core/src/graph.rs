@@ -91,6 +91,9 @@ pub struct Graph {
     /// First-class feedback pairs created via [`add_feedback`](Graph::add_feedback) — the
     /// editor-facing, serializable form of portals.
     pub(crate) feedback_recs: Vec<FeedbackRec>,
+    /// Muted (bypassed) nodes, by index. A muted node's `process` is skipped; instead each of its
+    /// outputs takes the value of the first type-compatible input (Blender's "internal links").
+    pub(crate) muted: std::collections::HashSet<usize>,
 }
 
 /// Bookkeeping for one editor-created feedback pair (reader + writer around one portal).
@@ -111,7 +114,28 @@ impl Graph {
             portals: Vec::new(),
             input_defaults: std::collections::HashMap::new(),
             feedback_recs: Vec::new(),
+            muted: std::collections::HashSet::new(),
         }
+    }
+
+    /// Mute (bypass) or unmute a node. A muted node skips `process`; each output is fed by the
+    /// first input whose type is compatible (else that output produces nothing → downstream
+    /// skips). Live — no recompile needed.
+    pub fn set_muted(&mut self, node: NodeId, muted: bool) {
+        if muted {
+            self.muted.insert(node.0);
+        } else {
+            self.muted.remove(&node.0);
+        }
+    }
+
+    pub fn is_muted(&self, node: NodeId) -> bool {
+        self.muted.contains(&node.0)
+    }
+
+    /// The muted node indices (for serialization / the GUI).
+    pub fn muted_nodes(&self) -> impl Iterator<Item = NodeId> + '_ {
+        self.muted.iter().map(|&i| NodeId(i))
     }
 
     pub fn add(&mut self, node: impl Node + 'static) -> NodeId {

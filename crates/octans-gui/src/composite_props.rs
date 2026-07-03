@@ -1376,3 +1376,49 @@ mod move_tests {
         );
     }
 }
+
+#[cfg(test)]
+mod mute_tests {
+    use crate::scene::SceneKind;
+    use crate::OctansApp;
+    use octans_core::NodeId;
+
+    /// M-toggle mutes the selection (undoable) and it survives save→load.
+    #[test]
+    fn toggle_mute_is_undoable_and_persists() {
+        let mut app = OctansApp::from_scene(SceneKind::Diagnostics);
+        let thr = NodeId(1);
+        app.selected = Some(thr);
+        app.toggle_mute_selected();
+        assert!(app.graph.is_muted(thr), "muted");
+        app.undo();
+        assert!(!app.graph.is_muted(thr), "unmuted by undo");
+        app.redo();
+        assert!(app.graph.is_muted(thr), "re-muted by redo");
+
+        // persistence
+        let path = std::env::temp_dir().join("octans_mute_roundtrip.json");
+        app.graph_path = path.to_string_lossy().into_owned();
+        app.save_graph();
+        let mut app2 = OctansApp::from_scene(SceneKind::Tracker);
+        app2.graph_path = app.graph_path.clone();
+        app2.load_graph();
+        let _ = std::fs::remove_file(&app.graph_path);
+        assert!(app2.graph.is_muted(thr), "mute survived save/load");
+    }
+
+    /// Muting the whole selection flips each node.
+    #[test]
+    fn mute_applies_to_multi_selection() {
+        let mut app = OctansApp::from_scene(SceneKind::Diagnostics);
+        app.sel_set.insert(1);
+        app.sel_set.insert(2);
+        app.toggle_mute_selected();
+        assert!(app.graph.is_muted(NodeId(1)) && app.graph.is_muted(NodeId(2)));
+        app.undo();
+        assert!(
+            !app.graph.is_muted(NodeId(1)) && !app.graph.is_muted(NodeId(2)),
+            "one undo unmutes both"
+        );
+    }
+}

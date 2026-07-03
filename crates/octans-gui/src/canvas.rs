@@ -267,6 +267,7 @@ impl OctansApp {
             }
             let wr = self.layout.rects[vn.id.0];
             let r = cam.to_screen_rect(wr, origin);
+            let muted = self.graph.is_muted(vn.id);
             painter.rect_filled(r, CornerRadius::same(4), node_fill(vn.id, &self.last_tick));
             let stroke = if crit_nodes.contains(&vn.id.0) {
                 Stroke::new(2.5, gold)
@@ -274,6 +275,20 @@ impl OctansApp {
                 node_stroke(vn.id, &self.last_tick)
             };
             painter.rect_stroke(r, CornerRadius::same(4), stroke, StrokeKind::Inside);
+            // Muted: dim overlay + a dashed diagonal "bypass" slash across the body.
+            if muted {
+                painter.rect_filled(
+                    r,
+                    CornerRadius::same(4),
+                    Color32::from_rgba_unmultiplied(20, 20, 24, 150),
+                );
+                painter.add(egui::Shape::dashed_line(
+                    &[r.left_bottom(), r.right_top()],
+                    Stroke::new(1.5, Color32::from_rgb(200, 170, 90)),
+                    5.0,
+                    4.0,
+                ));
+            }
             if self.selected == Some(vn.id) {
                 painter.rect_stroke(
                     r.expand(2.0),
@@ -306,8 +321,9 @@ impl OctansApp {
                 cam.to_screen(pos2(wr.left() + 6.0, wr.top() + 3.0), origin),
                 Align2::LEFT_TOP,
                 format!(
-                    "{}{} #{}",
+                    "{}{}{} #{}",
                     if faulted { "⚠ " } else { "" },
+                    if muted { "🔇 " } else { "" },
                     short(&vn.label),
                     vn.id.0
                 ),

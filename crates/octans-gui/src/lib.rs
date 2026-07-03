@@ -474,6 +474,7 @@ impl OctansApp {
             "composites": self.composite_branches,
             "collapsed": self.collapsed,
             "branch_tabs": self.branch_tab_of,
+            "muted": self.graph.muted_nodes().map(|n| n.0).collect::<Vec<_>>(),
         });
         let res = serde_json::to_string_pretty(&doc)
             .map_err(|e| e.to_string())
@@ -582,6 +583,14 @@ impl OctansApp {
                     .get("branch_tabs")
                     .and_then(|t| serde_json::from_value(t.clone()).ok())
                     .unwrap_or_default();
+                if let Some(muted) = doc
+                    .get("muted")
+                    .and_then(|t| serde_json::from_value::<Vec<usize>>(t.clone()).ok())
+                {
+                    for i in muted {
+                        self.graph.set_muted(NodeId(i), true);
+                    }
+                }
                 self.body_sel = None;
                 self.body_param_edit = None;
                 // A factory-built Strategy hides its handle; rebuild those through the normal
@@ -807,6 +816,56 @@ impl OctansApp {
         self.rebuild_after_edit();
     }
 
+    /// Toggle mute (bypass) on the current selection — each node flips independently, recorded as
+    /// one undo step. Muting is live (no recompile) unless the graph was invalid.
+    pub(crate) fn toggle_mute_selected(&mut self) {
+        let targets: Vec<usize> = if !self.sel_set.is_empty() {
+            self.sel_set.iter().copied().collect()
+        } else if let Some(sel) = self.selected {
+            vec![sel.0]
+        } else {
+            return;
+        };
+        // Skip tombstones/composites-are-fine; muting a container bypasses the whole group.
+        let actions: Vec<history::EditAction> = targets
+            .into_iter()
+            .filter(|&id| {
+                self.graph
+                    .node(NodeId(id))
+                    .map(|n| n.node_type() != octans_core::TOMBSTONE_TYPE)
+                    .unwrap_or(false)
+            })
+            .map(|id| history::EditAction::SetMuted {
+                id,
+                muted: !self.graph.is_muted(NodeId(id)),
+            })
+            .collect();
+        match actions.len() {
+            0 => {}
+            1 => {
+                let a = actions.into_iter().next().unwrap();
+                if let history::EditAction::SetMuted { id, muted } = &a {
+                    self.graph.set_muted(NodeId(*id), *muted);
+                }
+                if self.compile_error.is_some() {
+                    self.recompile();
+                }
+                self.push_edit(a);
+            }
+            _ => {
+                for a in &actions {
+                    if let history::EditAction::SetMuted { id, muted } = a {
+                        self.graph.set_muted(NodeId(*id), *muted);
+                    }
+                }
+                if self.compile_error.is_some() {
+                    self.recompile();
+                }
+                self.push_edit(history::EditAction::Compound(actions));
+            }
+        }
+    }
+
     /// Connect two ports (replacing any existing wire into the target), validating first so a
     /// rejected wire doesn't drop the old one. Recompiles on success; records `edit_error` on
     /// failure. Returns whether the graph changed.
@@ -971,6 +1030,7 @@ impl OctansApp {
                     ("🎨 palette", "add nodes plain, configure after in 🔧 (Blender-style); ➕ blank ▣ group / 🔁 loop / 🔀 switch / ⚖ strategy / ∥ map need no template"),
                     ("▣ group", "a group is ONE movable node — Tab opens it; 🔧 has an interface editor to add/rename/remove its inputs & outputs"),
                     ("drop node onto a container", "absorbs it into that loop/switch/group's body (rewire inside via ⛶); one undo"),
+                    ("M mute/bypass", "🔇 skip the node — its output takes the first type-matched input, so you A/B a stage live (dashed slash on canvas)"),
                     ("🔧 properties", "EVERYTHING is editable: schema widgets (lists get ➕/✕/↑), loop iterations, branch add/remove/swap, gather/switch type & arity, feedback type + initial, LogFmt fields"),
                     ("group frames", "instantiated templates draw a labeled frame; 'peek inside' previews a template's body"),
                     ("🔀 branch switch", "select a branch-switch node → inspector shows its branches as TABS; the `select` socket picks which runs"),

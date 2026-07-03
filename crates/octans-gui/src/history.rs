@@ -118,6 +118,8 @@ pub enum EditAction {
         count: usize,
         template_b: Option<String>,
     },
+    /// A node's muted (bypass) state toggled. Live — no recompile.
+    SetMuted { id: usize, muted: bool },
     /// Several edits applied as ONE undo step (e.g. absorbing a canvas node into a container:
     /// the template grows AND the outer node is removed together). Forward applies in order;
     /// undo reverses in reverse order.
@@ -188,6 +190,13 @@ impl OctansApp {
 
     fn apply_edit(&mut self, a: &EditAction, forward: bool) {
         match a {
+            EditAction::SetMuted { id, muted } => {
+                self.graph
+                    .set_muted(NodeId(*id), if forward { *muted } else { !*muted });
+                if self.compile_error.is_some() {
+                    self.recompile();
+                }
+            }
             EditAction::Compound(actions) => {
                 if forward {
                     for sub in actions {

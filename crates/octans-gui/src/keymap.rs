@@ -23,6 +23,8 @@ pub enum KeyAction {
     /// Show/hide the right side panel (Blender's N panel).
     TogglePanel,
     TogglePlay,
+    /// Mute/bypass the selected node(s) (Blender's M).
+    ToggleMute,
     Undo,
     Redo,
 }
@@ -105,6 +107,12 @@ pub fn default_keymap() -> Vec<Keybind> {
             "show/hide the properties panel",
         ),
         kb(Space, (false, false, false), TogglePlay, "play / stop"),
+        kb(
+            M,
+            (false, false, false),
+            ToggleMute,
+            "mute / bypass selected node(s)",
+        ),
         kb(Z, (true, false, false), Undo, "undo"),
         kb(Z, (true, true, false), Redo, "redo"),
         kb(Y, (true, false, false), Redo, "redo"),
@@ -182,6 +190,7 @@ impl OctansApp {
                     }
                 }
                 KeyAction::TogglePanel => self.show_right_panel = !self.show_right_panel,
+                KeyAction::ToggleMute if !fullscreen => self.toggle_mute_selected(),
                 KeyAction::TogglePlay => {
                     self.run = if self.run == RunState::Playing {
                         RunState::Stopped

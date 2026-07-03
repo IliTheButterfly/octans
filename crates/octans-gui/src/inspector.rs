@@ -256,6 +256,7 @@ impl OctansApp {
         egui::ScrollArea::vertical()
             .auto_shrink([false, false])
             .show(ui, |ui| {
+                let mut toggle_mute = false;
                 ui.horizontal(|ui| {
                     ui.heading(&title);
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
@@ -266,8 +267,24 @@ impl OctansApp {
                         {
                             delete = true;
                         }
+                        let muted = self.graph.is_muted(sel);
+                        if ui
+                            .selectable_label(muted, "🔇")
+                            .on_hover_text("mute / bypass (M) — passes input straight through")
+                            .clicked()
+                        {
+                            toggle_mute = true;
+                        }
                     });
                 });
+                if toggle_mute {
+                    let muted = !self.graph.is_muted(sel);
+                    self.graph.set_muted(sel, muted);
+                    if self.compile_error.is_some() {
+                        self.recompile();
+                    }
+                    self.push_edit(crate::history::EditAction::SetMuted { id: sel.0, muted });
+                }
                 ui.separator();
 
                 // Composite nodes (map/loop/strategy/branch switch): count, branch list with

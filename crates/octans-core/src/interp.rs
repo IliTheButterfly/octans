@@ -74,6 +74,7 @@ fn eval_node(
     local: &mut dyn Any,
     injected: &Injected,
     overrides: &Injected,
+    muted: &std::collections::HashSet<usize>,
 ) -> Eval {
     let mut inmap: HashMap<&'static str, Value> = HashMap::new();
     for e in edges {
@@ -89,7 +90,8 @@ fn eval_node(
         }
     }
     let specs = nodes[nid].inputs();
-    for spec in specs {
+    let mut missing_required = false;
+    for spec in &specs {
         if !inmap.contains_key(spec.name) {
             // Per-instance override (the editor's "typed into the socket") wins over the
             // port-spec default.
@@ -97,16 +99,38 @@ fn eval_node(
                 inmap.insert(spec.name, v.clone());
                 continue;
             }
-            match spec.default {
+            match &spec.default {
                 Some(d) => {
-                    inmap.insert(spec.name, d);
+                    inmap.insert(spec.name, d.clone());
                 }
                 // A required input is absent (upstream skipped/faulted, or produced nothing):
                 // skip this node rather than panic on a missing input or feed it garbage.
-                None if !spec.optional => return Eval::Skipped,
+                None if !spec.optional => missing_required = true,
                 None => {}
             }
         }
+    }
+
+    // Muted (bypassed): skip `process`; wire each output to the first type-compatible input's
+    // value (Blender's internal-link inference). Outputs with no match produce nothing.
+    if muted.contains(&nid) {
+        let out_specs = nodes[nid].outputs();
+        let mut outs: NodeOutputs = Vec::new();
+        for o in &out_specs {
+            for i in &specs {
+                if o.ty.compatible_with(&i.ty) {
+                    if let Some(v) = inmap.get(i.name) {
+                        outs.push((o.name, v.clone()));
+                        break;
+                    }
+                }
+            }
+        }
+        return Eval::Produced(outs);
+    }
+
+    if missing_required {
+        return Eval::Skipped;
     }
 
     let inputs = Inputs { map: inmap };
@@ -136,11 +160,15 @@ pub(crate) fn run_order(
     timings: &mut Vec<(usize, Duration)>,
 ) -> Store {
     timings.clear();
+    // Group bodies have no muting (it's a top-level editor concept).
+    let no_mute = std::collections::HashSet::new();
     let mut store: Store = HashMap::new();
     for &nid in order {
         let local: &mut dyn Any = &mut *locals[nid];
         let t0 = Instant::now();
-        let ev = eval_node(nid, nodes, edges, &store, ctx, local, injected, overrides);
+        let ev = eval_node(
+            nid, nodes, edges, &store, ctx, local, injected, overrides, &no_mute,
+        );
         timings.push((nid, t0.elapsed()));
         // Inside a Map lane, a skipped or faulting body node degrades gracefully: it simply
         // produces no outputs (the top-level tick is what surfaces faults/skips to the caller).
@@ -164,6 +192,7 @@ fn run_levels(
     ctx: &Context,
     profile: &mut Profile,
     overrides: &Injected,
+    muted: &std::collections::HashSet<usize>,
 ) -> (Store, Vec<Fault>, Vec<NodeId>) {
     let mut store: Store = HashMap::new();
     let mut faults: Vec<Fault> = Vec::new();
@@ -180,7 +209,7 @@ fn run_levels(
             .map(|(nid, local)| {
                 let l: &mut dyn Any = &mut **local;
                 let t0 = Instant::now();
-                let ev = eval_node(nid, nodes, edges, &store, ctx, l, &empty, overrides);
+                let ev = eval_node(nid, nodes, edges, &store, ctx, l, &empty, overrides, muted);
                 (nid, ev, t0.elapsed())
             })
             .collect();
@@ -345,6 +374,7 @@ impl Mira {
             ctx,
             profile,
             &graph.input_defaults,
+            &graph.muted,
         );
 
         // Tick boundary: promote each portal's write to be next tick's read.

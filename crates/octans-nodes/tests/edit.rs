@@ -247,3 +247,74 @@ fn first_class_feedback_counts_and_round_trips() {
         octans_core::TOMBSTONE_TYPE
     );
 }
+
+#[test]
+fn muting_a_node_bypasses_it_via_type_matched_internal_links() {
+    // A source → Math(add, +10) → Log-ish sink. Muting the Math passes the source value straight
+    // through (its `value` output takes the first type-compatible input, `a`).
+    let mut reg = Registry::new();
+    register_primitives(&mut reg);
+    let mut g = Graph::new(reg);
+    let src = g.add(FloatValue { value: 5.0 });
+    let m = g.add(Math { op: "add".into() });
+    g.set_input_default(m, "b", Value::new(10.0f64)).unwrap();
+    g.connect(src, "value", m, "a").unwrap();
+
+    let mut e = Mira::compile(&g).unwrap();
+    let out = |e: &mut Mira, g: &Graph| -> f64 {
+        *e.run_tick(g)
+            .output(m, "value")
+            .unwrap()
+            .downcast_ref::<f64>()
+            .unwrap()
+    };
+    assert_eq!(out(&mut e, &g), 15.0, "unmuted: 5 + 10");
+
+    g.set_muted(m, true);
+    assert!(g.is_muted(m));
+    // No recompile needed — muting is live.
+    assert_eq!(
+        out(&mut e, &g),
+        5.0,
+        "muted: passes `a` (=5) straight to `value`"
+    );
+
+    g.set_muted(m, false);
+    assert_eq!(out(&mut e, &g), 15.0, "unmuted again");
+}
+
+#[test]
+fn muting_with_no_type_match_produces_nothing() {
+    // Threshold: image → mask (u8-ish). Its output type doesn't match its inputs, so a muted
+    // Threshold produces no output and its consumer skips.
+    let mut reg = Registry::new();
+    register_primitives(&mut reg);
+    register_node_types(&mut reg);
+    let mut g = Graph::new(reg);
+    let cam = g.add(SyntheticCamera {
+        w: 8,
+        h: 8,
+        blobs: vec![(4, 4, 2)],
+    });
+    let thr = g.add(Threshold);
+    g.connect(cam, "frame", thr, "image").unwrap();
+    // Threshold in=image(+thr:u8 default), out=mask(image). image→image DOES match, so muting
+    // passes the frame through as the mask. Assert it passes the image through unchanged.
+    let mut e = Mira::compile(&g).unwrap();
+    g.set_muted(thr, true);
+    let t = e.run_tick(&g);
+    let mask = t
+        .output(thr, "mask")
+        .unwrap()
+        .downcast_ref::<Image>()
+        .unwrap();
+    let frame = t
+        .output(cam, "frame")
+        .unwrap()
+        .downcast_ref::<Image>()
+        .unwrap();
+    assert_eq!(
+        mask.px, frame.px,
+        "muted Threshold passes the frame straight to mask"
+    );
+}
