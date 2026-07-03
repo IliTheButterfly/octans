@@ -36,6 +36,8 @@ pub enum KeyAction {
     Paste,
     /// Toggle an inline output preview on the selected node(s) (Blender's node preview).
     TogglePreview,
+    /// Open the find/select overlay (Ctrl+F).
+    Find,
     Undo,
     Redo,
 }
@@ -159,6 +161,7 @@ pub fn default_keymap() -> Vec<Keybind> {
             ToggleMute,
             "mute / bypass selected node(s)",
         ),
+        kb(F, (true, false, false), Find, "find / select nodes by name"),
         kb(Z, (true, false, false), Undo, "undo"),
         kb(Z, (true, true, false), Redo, "redo"),
         kb(Y, (true, false, false), Redo, "redo"),
@@ -232,6 +235,7 @@ impl OctansApp {
                         }
                     }
                 }
+                KeyAction::Find => self.show_find = true,
                 KeyAction::EnterGroup => {
                     if fullscreen {
                         self.expanded = None;

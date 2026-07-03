@@ -397,6 +397,12 @@ impl OctansApp {
                 pos2(r.max.x, (r.min.y + TITLE_H * zoom).min(r.max.y)),
             );
             let cat = vn.label.split('.').nth(1).unwrap_or("misc");
+            // A user color tag overrides the category color for the header.
+            let header_col = self
+                .node_colors
+                .get(&vn.id.0)
+                .map(|[r, g, b]| Color32::from_rgb(*r, *g, *b))
+                .unwrap_or_else(|| category_color(cat));
             painter.rect_filled(
                 header,
                 CornerRadius {
@@ -405,13 +411,18 @@ impl OctansApp {
                     sw: 0,
                     se: 0,
                 },
-                category_color(cat),
+                header_col,
             );
 
             let faulted = self
                 .last_tick
                 .as_ref()
                 .is_some_and(|t| t.faulted.contains(&vn.id));
+            let title = self
+                .node_labels
+                .get(&vn.id.0)
+                .map(|s| s.as_str())
+                .unwrap_or_else(|| short(&vn.label));
             painter.text(
                 cam.to_screen(pos2(wr.left() + 6.0, wr.top() + 3.0), origin),
                 Align2::LEFT_TOP,
@@ -419,7 +430,7 @@ impl OctansApp {
                     "{}{}{} #{}",
                     if faulted { "⚠ " } else { "" },
                     if muted { "🔇 " } else { "" },
-                    short(&vn.label),
+                    title,
                     vn.id.0
                 ),
                 title_font.clone(),

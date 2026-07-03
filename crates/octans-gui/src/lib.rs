@@ -5,6 +5,7 @@
 //! test`/`clippy` compile but never execute — so CI never needs a display.
 
 pub mod canvas;
+pub mod chrome;
 pub mod composite_props;
 pub mod containers;
 pub mod editops;
@@ -331,6 +332,13 @@ pub struct OctansApp {
     pub(crate) cut_stroke: Vec<egui::Pos2>,
     /// Whether the Blender theme has been installed (once, on first frame).
     pub(crate) themed: bool,
+    /// Per-node header color override (Blender's node color tags), by id → sRGB.
+    pub(crate) node_colors: HashMap<usize, [u8; 3]>,
+    /// Custom display labels per node (rename), by id.
+    pub(crate) node_labels: HashMap<usize, String>,
+    /// The find/select query (Ctrl+F); highlights matching nodes.
+    pub(crate) find_query: String,
+    pub(crate) show_find: bool,
 }
 
 /// A drag in progress: the grabbed node id + every moving member with its pre-drag position.
@@ -445,6 +453,10 @@ impl OctansApp {
             previewed: HashSet::new(),
             cut_stroke: Vec::new(),
             themed: false,
+            node_colors: HashMap::new(),
+            node_labels: HashMap::new(),
+            find_query: String::new(),
+            show_find: false,
         }
     }
 
@@ -516,6 +528,8 @@ impl OctansApp {
             "muted": self.graph.muted_nodes().map(|n| n.0).collect::<Vec<_>>(),
             "node_collapsed": self.node_collapsed,
             "previewed": self.previewed,
+            "node_colors": self.node_colors,
+            "node_labels": self.node_labels,
         });
         let res = serde_json::to_string_pretty(&doc)
             .map_err(|e| e.to_string())
@@ -638,6 +652,14 @@ impl OctansApp {
                     .unwrap_or_default();
                 self.previewed = doc
                     .get("previewed")
+                    .and_then(|t| serde_json::from_value(t.clone()).ok())
+                    .unwrap_or_default();
+                self.node_colors = doc
+                    .get("node_colors")
+                    .and_then(|t| serde_json::from_value(t.clone()).ok())
+                    .unwrap_or_default();
+                self.node_labels = doc
+                    .get("node_labels")
                     .and_then(|t| serde_json::from_value(t.clone()).ok())
                     .unwrap_or_default();
                 self.body_sel = None;
@@ -1110,6 +1132,10 @@ impl OctansApp {
                     ("H collapse", "collapse plain node(s) to a header bar (hides unconnected sockets); collapses containers too"),
                     ("P preview", "toggle an inline last-tick output preview on the node body"),
                     ("edit unconnected socket", "type/drag the value right on the node (Blender-style) — no need to open 🔧"),
+                    ("Ctrl+F find", "select every node whose name/label matches, and frame them"),
+                    ("🔧 label + color", "rename a node and give it a color tag (Blender node colors)"),
+                    ("🧹 tidy", "re-run auto-layout and fit the view"),
+                    ("status bar", "node/wire/selection counts, zoom, tick latency, fault/skip tallies, ready/error state"),
                     ("🔧 properties", "EVERYTHING is editable: schema widgets (lists get ➕/✕/↑), loop iterations, branch add/remove/swap, gather/switch type & arity, feedback type + initial, LogFmt fields"),
                     ("group frames", "instantiated templates draw a labeled frame; 'peek inside' previews a template's body"),
                     ("🔀 branch switch", "select a branch-switch node → inspector shows its branches as TABS; the `select` socket picks which runs"),
@@ -1242,6 +1268,13 @@ impl OctansApp {
             ui.checkbox(&mut self.show_latency_overlay, "latency overlay");
             ui.toggle_value(&mut self.show_palette, "🎨 palette");
             ui.toggle_value(&mut self.show_viewport, "🧊 3D");
+            if ui
+                .button("🧹 tidy")
+                .on_hover_text("auto-layout the graph (clears manual positions)")
+                .clicked()
+            {
+                self.tidy_layout();
+            }
             ui.toggle_value(&mut self.show_help, "❓");
             if let Some(err) = &self.compile_error {
                 ui.separator();
@@ -1295,6 +1328,7 @@ impl eframe::App for OctansApp {
         }
 
         egui::TopBottomPanel::top("toolbar").show(ctx, |ui| self.toolbar_ui(ui));
+        egui::TopBottomPanel::bottom("statusbar").show(ctx, |ui| self.status_bar_ui(ui));
         egui::TopBottomPanel::bottom("log")
             .resizable(true)
             .default_height(160.0)
@@ -1332,6 +1366,7 @@ impl eframe::App for OctansApp {
         self.expanded_window(ctx);
         self.add_menu_window(ctx);
         self.help_window(ctx);
+        self.find_window(ctx);
 
         // Everything keyboard goes through the data-driven, Blender-flavored keymap (see
         // keymap.rs; a runtime keybind editor over the same table is planned).

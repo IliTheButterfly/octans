@@ -343,6 +343,38 @@ impl OctansApp {
                     }
                     self.push_edit(crate::history::EditAction::SetMuted { id: sel.0, muted });
                 }
+                // Rename + color tag (Blender: name your nodes, color-code them).
+                ui.horizontal(|ui| {
+                    ui.label("label");
+                    let mut label = self.node_labels.get(&sel.0).cloned().unwrap_or_default();
+                    if ui
+                        .add(
+                            egui::TextEdit::singleline(&mut label)
+                                .hint_text(short(type_id))
+                                .desired_width(150.0),
+                        )
+                        .changed()
+                    {
+                        if label.trim().is_empty() {
+                            self.node_labels.remove(&sel.0);
+                        } else {
+                            self.node_labels.insert(sel.0, label);
+                        }
+                    }
+                    let mut col = self
+                        .node_colors
+                        .get(&sel.0)
+                        .copied()
+                        .unwrap_or([56, 62, 74]);
+                    if ui.color_edit_button_srgb(&mut col).changed() {
+                        self.node_colors.insert(sel.0, col);
+                    }
+                    if self.node_colors.contains_key(&sel.0)
+                        && ui.small_button("✕").on_hover_text("clear color").clicked()
+                    {
+                        self.node_colors.remove(&sel.0);
+                    }
+                });
                 ui.separator();
 
                 // Composite nodes (map/loop/strategy/branch switch): count, branch list with
