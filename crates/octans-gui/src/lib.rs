@@ -281,6 +281,9 @@ pub struct OctansApp {
     pub(crate) enter_request: Option<usize>,
     /// The recursion stack of parent documents while editing group/loop bodies (Blender's Tab).
     pub(crate) edit_stack: Vec<crate::navigate::EditLevel>,
+    /// Inside a body: the interface (in/out markers) is selected → the properties panel edits the
+    /// loop/branch's boundary contract (Blender's Group Input/Output).
+    pub(crate) iface_selected: bool,
     /// The Shift+A / right-click add-menu: `(screen pos, world pos)` where it opened.
     pub(crate) add_menu_at: Option<(egui::Pos2, egui::Pos2)>,
     pub(crate) add_menu_filter: String,
@@ -428,6 +431,7 @@ impl OctansApp {
             branch_tab: 0,
             enter_request: None,
             edit_stack: Vec::new(),
+            iface_selected: false,
             add_menu_at: None,
             add_menu_filter: String::new(),
             loop_count: 3,
@@ -679,6 +683,10 @@ impl OctansApp {
                     }
                 }
                 self.sel_set.clear();
+                // A load abandons any group-editing recursion (the stack held the old document).
+                self.edit_stack.clear();
+                self.enter_request = None;
+                self.iface_selected = false;
                 self.rebuild_after_edit();
                 self.undo_stack.clear();
                 self.redo_stack.clear();
@@ -1059,6 +1067,10 @@ impl OctansApp {
         self.body_param_edit = None;
         self.collapsed.clear();
         self.branch_tab_of.clear();
+        // A scene switch abandons any group-editing recursion (the stack holds the OLD document).
+        self.edit_stack.clear();
+        self.enter_request = None;
+        self.iface_selected = false;
         // Per-node editor state is keyed by NodeId — it must NOT bleed into the new scene.
         self.node_collapsed.clear();
         self.previewed.clear();
@@ -1128,6 +1140,7 @@ impl OctansApp {
                     ("composite containers", "loops/switches/groups are BOXES: branch tabs (● = ran last tick), body drawn inside; click an inner node to edit its template in 🔧"),
                     ("Tab / ↳ / double-click", "ENTER the group/loop — the whole view recurses into its body (Blender-style); edit it with every normal tool"),
                     ("breadcrumb / Tab / Esc", "climb back out; on exit the edited body is written to the template (undoable) and every composite using it rebuilds"),
+                    ("click a ⇥ in/out marker", "inside a body: edit the loop/branch INTERFACE — rename / add / remove its in & out ports (renames migrate the parent's wires)"),
                     ("▾ / ▸ on a composite", "collapse to a plain node / expand the container"),
                     ("♻ sync (zones list)", "re-capture a frame's nodes into its template and rebuild every composite using it (one undo step); ➕/➖ adjust membership"),
                     ("Esc", "close fullscreen/add menu · clear selection"),

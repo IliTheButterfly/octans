@@ -211,6 +211,11 @@ impl OctansApp {
     /// The Blender-style properties region (right side panel, 🔧 tab): everything about the
     /// current selection — identity, parameters, sockets, live outputs.
     pub(crate) fn properties_ui(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) {
+        // Inside a group/loop body with the interface selected → edit its in/out contract.
+        if self.iface_selected && !self.edit_stack.is_empty() {
+            self.body_interface_editor(ui);
+            return;
+        }
         // A node selected INSIDE a composite container edits the backing template.
         if self.body_sel.is_some() {
             self.body_node_properties(ui);

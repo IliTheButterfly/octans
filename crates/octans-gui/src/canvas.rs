@@ -1314,51 +1314,74 @@ impl OctansApp {
         // and out of the zone you're inside.
         if let Some((ins, outs)) = self.current_boundaries() {
             let mfont = FontId::monospace((11.0 * zoom).max(8.0));
-            let fill = Color32::from_rgb(40, 54, 54);
-            let edge = Color32::from_rgb(90, 150, 150);
-            let tag = |anchor: Pos2, text: String, left: bool| {
-                let galley = painter.layout_no_wrap(text, mfont.clone(), Color32::from_gray(220));
-                let w = galley.size().x + 12.0;
-                let h = galley.size().y + 6.0;
-                let min = if left {
-                    pos2(anchor.x - 22.0 - w, anchor.y - h * 0.5)
-                } else {
-                    pos2(anchor.x + 22.0, anchor.y - h * 0.5)
-                };
-                let r = egui::Rect::from_min_size(min, egui::vec2(w, h));
-                painter.line_segment(
-                    [
-                        anchor,
-                        if left {
-                            r.right_center()
-                        } else {
-                            r.left_center()
-                        },
-                    ],
-                    Stroke::new(1.5, edge),
-                );
-                painter.rect_filled(r, CornerRadius::same(4), fill);
-                painter.rect_stroke(
-                    r,
-                    CornerRadius::same(4),
-                    Stroke::new(1.0, edge),
-                    StrokeKind::Inside,
-                );
-                painter.galley(
-                    r.min + egui::vec2(6.0, 3.0),
-                    galley,
-                    Color32::from_gray(220),
-                );
+            let sel = self.iface_selected;
+            let fill = if sel {
+                Color32::from_rgb(52, 74, 74)
+            } else {
+                Color32::from_rgb(40, 54, 54)
             };
-            for b in &ins {
+            let edge = if sel {
+                crate::theme::ACCENT
+            } else {
+                Color32::from_rgb(90, 150, 150)
+            };
+            let mut iface_click = false;
+            let mut tag =
+                |ui: &mut egui::Ui, anchor: Pos2, text: String, left: bool, key: usize| {
+                    let galley =
+                        painter.layout_no_wrap(text, mfont.clone(), Color32::from_gray(220));
+                    let w = galley.size().x + 12.0;
+                    let h = galley.size().y + 6.0;
+                    let min = if left {
+                        pos2(anchor.x - 22.0 - w, anchor.y - h * 0.5)
+                    } else {
+                        pos2(anchor.x + 22.0, anchor.y - h * 0.5)
+                    };
+                    let r = egui::Rect::from_min_size(min, egui::vec2(w, h));
+                    painter.line_segment(
+                        [
+                            anchor,
+                            if left {
+                                r.right_center()
+                            } else {
+                                r.left_center()
+                            },
+                        ],
+                        Stroke::new(1.5, edge),
+                    );
+                    painter.rect_filled(r, CornerRadius::same(4), fill);
+                    painter.rect_stroke(
+                        r,
+                        CornerRadius::same(4),
+                        Stroke::new(if sel { 1.5 } else { 1.0 }, edge),
+                        StrokeKind::Inside,
+                    );
+                    painter.galley(
+                        r.min + egui::vec2(6.0, 3.0),
+                        galley,
+                        Color32::from_gray(220),
+                    );
+                    let resp = ui.interact(r, egui::Id::new(("iface", key)), egui::Sense::click());
+                    if resp.clicked() {
+                        iface_click = true;
+                    }
+                    resp.on_hover_text("the group/loop interface — click to edit its in/out ports");
+                };
+            for (k, b) in ins.iter().enumerate() {
                 if let Some(&p) = in_pin.get(&(b.node, b.port.clone())) {
-                    tag(p, format!("⇥ {}", b.name), true);
+                    tag(ui, p, format!("⇥ {}", b.name), true, k);
                 }
             }
-            for b in &outs {
+            for (k, b) in outs.iter().enumerate() {
                 if let Some(&p) = out_pin.get(&(b.node, b.port.clone())) {
-                    tag(p, format!("{} ⇥", b.name), false);
+                    tag(ui, p, format!("{} ⇥", b.name), false, 1000 + k);
                 }
+            }
+            if iface_click {
+                self.iface_selected = true;
+                self.selected = None;
+                self.sel_set.clear();
+                self.body_sel = None;
             }
         }
 

@@ -20,9 +20,13 @@ use std::collections::{HashMap, HashSet};
 pub(crate) struct EditLevel {
     /// The template this level's child body writes back into.
     pub(crate) template_name: String,
-    /// The child template's original boundary contract, preserved across the edit.
+    /// The child template's boundary contract (editable via the interface panel while inside).
     pub(crate) orig_inputs: Vec<BoundarySpec>,
     pub(crate) orig_outputs: Vec<BoundarySpec>,
+    /// The parent composite node id we descended from (its ports = these boundaries).
+    pub(crate) composite_id: usize,
+    /// Boundary renames made inside this body, to migrate the parent composite's wires on exit.
+    pub(crate) renames: Vec<(bool, String, String)>,
     /// A human label for the breadcrumb (the composite kind + template name).
     pub(crate) crumb: String,
 
@@ -105,6 +109,8 @@ impl OctansApp {
             template_name: name,
             orig_inputs: spec.inputs.clone(),
             orig_outputs: spec.outputs.clone(),
+            composite_id: id,
+            renames: Vec::new(),
             crumb,
             graph: std::mem::replace(&mut self.graph, child),
             engine: self.engine.take(),
@@ -238,11 +244,25 @@ impl OctansApp {
         self.containers.clear();
         self.reset_nav_transient();
 
-        // Write the edited body back (validates + rebuilds composites + records a TemplateEdit).
-        if self.templates.iter().any(|(n, _)| *n == name) {
-            self.set_template_undoable(&name, spec, false);
-        } else {
-            self.templates.push((name, spec));
+        // Write the edited body back (validates + rebuilds composites + records a TemplateEdit),
+        // but only if it actually changed — a no-op enter→exit must not touch undo/redo history.
+        match self.templates.iter().find(|(n, _)| *n == name) {
+            Some((_, cur)) => {
+                let unchanged = serde_json::to_value(cur).ok() == serde_json::to_value(&spec).ok();
+                if !unchanged {
+                    self.set_template_undoable(&name, spec, false);
+                }
+            }
+            None => self.templates.push((name, spec)),
+        }
+        // Interface renames made inside the body change the composite node's port names, which
+        // would orphan the parent's wires — migrate them to the new names, then prune anything
+        // left dangling (e.g. a removed boundary).
+        for (is_input, old, new) in &level.renames {
+            self.migrate_composite_edge(level.composite_id, *is_input, old, new);
+        }
+        if !level.renames.is_empty() {
+            let _ = self.graph.prune_orphan_edges(NodeId(level.composite_id));
         }
         self.rebuild_after_edit();
     }
@@ -266,6 +286,7 @@ impl OctansApp {
     /// Clear transient interaction/display state when the document swaps.
     fn reset_nav_transient(&mut self) {
         self.selected = None;
+        self.iface_selected = false;
         self.body_sel = None;
         self.body_param_edit = None;
         self.param_edit = None;
@@ -282,6 +303,172 @@ impl OctansApp {
         self.run = crate::RunState::Stopped;
         self.accumulator = 0.0;
         self.tune_results.clear();
+    }
+
+    /// The interface editor for the body you're currently inside (Blender's Group Input/Output):
+    /// rename / remove / add the loop or branch's boundary in & out ports. Edits the top edit
+    /// level's boundary contract; renames are migrated onto the parent composite's wires on exit.
+    pub(crate) fn body_interface_editor(&mut self, ui: &mut egui::Ui) {
+        let Some(level) = self.edit_stack.last() else {
+            return;
+        };
+        ui.heading("⇥ interface");
+        ui.small(format!(
+            "the in/out ports of `{}` — what flows into and out of this zone",
+            level.template_name
+        ));
+        ui.separator();
+
+        // Inner ports available to expose as new boundaries (unconnected, not already a boundary).
+        let mut avail_in: Vec<(usize, String)> = Vec::new();
+        let mut avail_out: Vec<(usize, String)> = Vec::new();
+        {
+            let level = self.edit_stack.last().unwrap();
+            for (id, node) in self.graph.nodes() {
+                if node.node_type() == TOMBSTONE_TYPE {
+                    continue;
+                }
+                for p in node.inputs() {
+                    let exposed = level
+                        .orig_inputs
+                        .iter()
+                        .any(|b| b.node == id.0 && b.port == p.name);
+                    let fed = self
+                        .graph
+                        .edges()
+                        .any(|e| e.to == id && e.to_port == p.name);
+                    if !exposed && !fed {
+                        avail_in.push((id.0, p.name.to_string()));
+                    }
+                }
+                for p in node.outputs() {
+                    let exposed = level
+                        .orig_outputs
+                        .iter()
+                        .any(|b| b.node == id.0 && b.port == p.name);
+                    if !exposed {
+                        avail_out.push((id.0, p.name.to_string()));
+                    }
+                }
+            }
+        }
+
+        enum IfaceEdit {
+            Rename(bool, usize, String),
+            Remove(bool, usize),
+            Add(bool, usize, String),
+        }
+        let mut edit: Option<IfaceEdit> = None;
+        let level = self.edit_stack.last().unwrap();
+
+        ui.label(egui::RichText::new("inputs").small().strong());
+        for (i, b) in level.orig_inputs.iter().enumerate() {
+            ui.horizontal(|ui| {
+                ui.small("⇥");
+                let mut nm = b.name.clone();
+                if ui
+                    .add(egui::TextEdit::singleline(&mut nm).desired_width(120.0))
+                    .changed()
+                    && !nm.trim().is_empty()
+                    && nm != b.name
+                {
+                    edit = Some(IfaceEdit::Rename(true, i, nm));
+                }
+                ui.weak(format!("#{}·{}", b.node, b.port));
+                if level.orig_inputs.len() > 1 && ui.small_button("✕").clicked() {
+                    edit = Some(IfaceEdit::Remove(true, i));
+                }
+            });
+        }
+        if !avail_in.is_empty() {
+            ui.menu_button("➕ input", |ui| {
+                for (node, port) in &avail_in {
+                    if ui.button(format!("#{node} · {port}")).clicked() {
+                        edit = Some(IfaceEdit::Add(true, *node, port.clone()));
+                        ui.close_menu();
+                    }
+                }
+            });
+        }
+
+        ui.label(egui::RichText::new("outputs").small().strong());
+        for (i, b) in level.orig_outputs.iter().enumerate() {
+            ui.horizontal(|ui| {
+                ui.small("⇥");
+                let mut nm = b.name.clone();
+                if ui
+                    .add(egui::TextEdit::singleline(&mut nm).desired_width(120.0))
+                    .changed()
+                    && !nm.trim().is_empty()
+                    && nm != b.name
+                {
+                    edit = Some(IfaceEdit::Rename(false, i, nm));
+                }
+                ui.weak(format!("#{}·{}", b.node, b.port));
+                if level.orig_outputs.len() > 1 && ui.small_button("✕").clicked() {
+                    edit = Some(IfaceEdit::Remove(false, i));
+                }
+            });
+        }
+        if !avail_out.is_empty() {
+            ui.menu_button("➕ output", |ui| {
+                for (node, port) in &avail_out {
+                    if ui.button(format!("#{node} · {port}")).clicked() {
+                        edit = Some(IfaceEdit::Add(false, *node, port.clone()));
+                        ui.close_menu();
+                    }
+                }
+            });
+        }
+
+        // Apply to the level's boundary contract (written to the template + migrated on exit).
+        if let Some(e) = edit {
+            let level = self.edit_stack.last_mut().unwrap();
+            match e {
+                IfaceEdit::Rename(is_in, i, new) => {
+                    let list = if is_in {
+                        &mut level.orig_inputs
+                    } else {
+                        &mut level.orig_outputs
+                    };
+                    if list.iter().all(|b| b.name != new) {
+                        let old = std::mem::replace(&mut list[i].name, new.clone());
+                        level.renames.push((is_in, old, new));
+                    }
+                }
+                IfaceEdit::Remove(is_in, i) => {
+                    let list = if is_in {
+                        &mut level.orig_inputs
+                    } else {
+                        &mut level.orig_outputs
+                    };
+                    list.remove(i);
+                }
+                IfaceEdit::Add(is_in, node, port) => {
+                    let base = port.clone();
+                    let name = {
+                        let taken = |n: &str| {
+                            level.orig_inputs.iter().any(|b| b.name == n)
+                                || level.orig_outputs.iter().any(|b| b.name == n)
+                        };
+                        if taken(&base) {
+                            (2..)
+                                .map(|k| format!("{base}_{k}"))
+                                .find(|n| !taken(n))
+                                .unwrap()
+                        } else {
+                            base
+                        }
+                    };
+                    let bs = BoundarySpec { name, node, port };
+                    if is_in {
+                        level.orig_inputs.push(bs);
+                    } else {
+                        level.orig_outputs.push(bs);
+                    }
+                }
+            }
+        }
     }
 
     /// The breadcrumb bar (root ▸ group ▸ …). Clicking a segment climbs out to it.
@@ -396,5 +583,99 @@ mod tests {
             Some(&[1, 2, 3]),
             "parent colors restored"
         );
+    }
+}
+
+#[cfg(test)]
+mod iface_tests {
+    use crate::scene::SceneKind;
+    use crate::OctansApp;
+    use octans_core::NodeId;
+
+    fn fib_loop(app: &OctansApp) -> NodeId {
+        app.graph
+            .nodes()
+            .find(|(_, n)| n.node_type() == "octans.core.loop")
+            .map(|(id, _)| id)
+            .unwrap()
+    }
+
+    /// Renaming a loop's input via the interface (inside the body) renames the loop node's port
+    /// on exit AND migrates the parent wire feeding it (no orphan).
+    #[test]
+    fn interface_rename_inside_body_migrates_parent_wire() {
+        let mut app = OctansApp::from_scene(SceneKind::Loops);
+        let fib = fib_loop(&app);
+        // wire a source into the loop's "a" input at the parent level
+        let src = app
+            .add_node_with_config("octans.math.value", serde_json::json!({ "value": 1.0 }))
+            .unwrap();
+        assert!(app.try_connect(src, "value", fib, "a"));
+
+        app.enter_composite(fib.0);
+        // rename boundary input "a" → "seed" via the level
+        {
+            let level = app.edit_stack.last_mut().unwrap();
+            let i = level
+                .orig_inputs
+                .iter()
+                .position(|b| b.name == "a")
+                .unwrap();
+            let old = std::mem::replace(&mut level.orig_inputs[i].name, "seed".into());
+            level.renames.push((true, old, "seed".into()));
+        }
+        app.pop_level();
+
+        assert!(
+            app.graph
+                .node(fib)
+                .unwrap()
+                .inputs()
+                .iter()
+                .any(|p| p.name == "seed"),
+            "port renamed"
+        );
+        assert!(
+            app.graph.has_edge(src, "value", fib, "seed"),
+            "parent wire migrated to new port"
+        );
+        assert!(
+            !app.graph.has_edge(src, "value", fib, "a"),
+            "old-port wire gone"
+        );
+    }
+
+    /// A no-op enter→exit must not push an undo entry or wipe the redo stack.
+    #[test]
+    fn noop_enter_exit_leaves_history_untouched() {
+        let mut app = OctansApp::from_scene(SceneKind::Loops);
+        // create an undo entry then undo it, so redo is pending
+        let n = app.add_node_from_catalog("octans.math.value").unwrap();
+        let _ = n;
+        app.undo();
+        let undo_len = app.undo_stack.len();
+        let redo_len = app.redo_stack.len();
+        assert!(redo_len > 0, "redo pending after undo");
+
+        let fib = fib_loop(&app);
+        app.enter_composite(fib.0);
+        app.pop_level(); // no edits inside
+        assert_eq!(app.undo_stack.len(), undo_len, "no spurious undo entry");
+        assert_eq!(app.redo_stack.len(), redo_len, "redo stack preserved");
+    }
+
+    /// Switching scenes while inside a group discards the recursion (no dangling stack).
+    #[test]
+    fn scene_switch_inside_group_clears_the_stack() {
+        let mut app = OctansApp::from_scene(SceneKind::Loops);
+        let fib = fib_loop(&app);
+        app.enter_composite(fib.0);
+        assert_eq!(app.edit_stack.len(), 1);
+        app.set_scene(SceneKind::Diagnostics);
+        assert!(
+            app.edit_stack.is_empty(),
+            "scene switch abandoned the recursion"
+        );
+        assert!(!app.iface_selected);
     }
 }
