@@ -12,6 +12,7 @@ pub const COL_GAP: f32 = 90.0;
 pub const ROW_GAP: f32 = 28.0;
 
 /// World-space rectangles + the depth level per node, index-aligned with `ViewGraph::nodes`.
+#[derive(Clone)]
 pub struct Layout {
     pub rects: Vec<Rect>,
     /// Depth level (the parallel "wave" the scheduler runs the node in); same value drives x.

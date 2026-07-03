@@ -207,6 +207,35 @@ impl Graph {
         removed
     }
 
+    /// Remove one specific edge, if present. Returns whether it existed. (Editor undo/redo needs
+    /// edge-precise removal — `disconnect_input` would take out replacement feeders too.)
+    pub fn remove_edge(
+        &mut self,
+        from: NodeId,
+        from_port: &str,
+        to: NodeId,
+        to_port: &str,
+    ) -> bool {
+        let before = self.edges.len();
+        self.edges.retain(|e| {
+            !(e.from_node == from.0
+                && e.from_port == from_port
+                && e.to_node == to.0
+                && e.to_port == to_port)
+        });
+        before != self.edges.len()
+    }
+
+    /// Whether a specific edge exists.
+    pub fn has_edge(&self, from: NodeId, from_port: &str, to: NodeId, to_port: &str) -> bool {
+        self.edges.iter().any(|e| {
+            e.from_node == from.0
+                && e.from_port == from_port
+                && e.to_node == to.0
+                && e.to_port == to_port
+        })
+    }
+
     /// Remove every edge feeding the input `(to, to_port)`; returns how many were removed. Safe
     /// w.r.t. `NodeId` indices — only edges are dropped, nodes are untouched (unlike node removal,
     /// which would renumber). Used by the editor to disconnect / replace a wire.

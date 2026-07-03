@@ -234,11 +234,18 @@ impl OctansApp {
                 if let Some(node) = self.node_registry.build(type_id, cfg) {
                     self.graph.replace_node(NodeId(*id), node);
                     if forward {
-                        // Re-prune deterministically (the same edges fall off).
+                        // Restore the recorded post-state exactly: prune what no longer fits AND
+                        // remove every edge that was dropped mid-session (a coalesced edit run
+                        // may have pruned a wire whose port exists again in the final config).
                         let _ = self.graph.prune_orphan_edges(NodeId(*id));
+                        for (f, fp, t, tp) in dropped_edges {
+                            self.graph.remove_edge(NodeId(*f), fp, NodeId(*t), tp);
+                        }
                     } else {
                         for (f, fp, t, tp) in dropped_edges {
-                            let _ = self.graph.connect(NodeId(*f), fp, NodeId(*t), tp);
+                            if !self.graph.has_edge(NodeId(*f), fp, NodeId(*t), tp) {
+                                let _ = self.graph.connect(NodeId(*f), fp, NodeId(*t), tp);
+                            }
                         }
                     }
                 }
@@ -608,5 +615,97 @@ mod tests {
         assert_eq!(app.graph.node(cam).unwrap().to_json()["w"], 128);
         app.undo();
         assert_eq!(app.graph.node(cam).unwrap().to_json(), before);
+    }
+}
+
+#[cfg(test)]
+mod audit_tests {
+    use super::*;
+    use crate::scene::SceneKind;
+
+    /// Coalesced ParamEdit session arity 3→2→3 with a wire on in2: does undo/redo round-trip?
+    #[test]
+    fn coalesced_param_edit_roundtrip() {
+        let mut app = OctansApp::from_scene(SceneKind::Diagnostics);
+        let g3 = app
+            .add_node_with_config(
+                "octans.core.gather",
+                serde_json::json!({ "elem": "octans.f64", "arity": 3 }),
+            )
+            .unwrap();
+        let a = app
+            .add_node_with_config("octans.math.value", serde_json::json!({ "value": 1.0 }))
+            .unwrap();
+        assert!(app.try_connect(a, "value", g3, "in2"));
+        let before = app.graph.node(g3).unwrap().to_json();
+
+        // edit 1: arity 3 -> 2 (as the properties panel does)
+        let after1 = serde_json::json!({ "elem": "octans.f64", "arity": 2 });
+        let node = app
+            .node_registry
+            .build("octans.core.gather", &after1)
+            .unwrap();
+        app.graph.replace_node(g3, node);
+        let dropped: Vec<EdgeRec> = app
+            .graph
+            .prune_orphan_edges(g3)
+            .into_iter()
+            .map(|(f, fp, t, tp)| (f.0, fp, t.0, tp))
+            .collect();
+        assert_eq!(dropped.len(), 1);
+        app.push_edit(EditAction::ParamEdit {
+            id: g3.0,
+            type_id: "octans.core.gather".into(),
+            before: before.clone(),
+            after: after1,
+            dropped_edges: dropped,
+        });
+
+        // edit 2 (coalesced): arity 2 -> 3
+        let after2 = serde_json::json!({ "elem": "octans.f64", "arity": 3 });
+        let node = app
+            .node_registry
+            .build("octans.core.gather", &after2)
+            .unwrap();
+        app.graph.replace_node(g3, node);
+        let dropped2: Vec<EdgeRec> = app
+            .graph
+            .prune_orphan_edges(g3)
+            .into_iter()
+            .map(|(f, fp, t, tp)| (f.0, fp, t.0, tp))
+            .collect();
+        if let Some(EditAction::ParamEdit {
+            after: aa,
+            dropped_edges,
+            ..
+        }) = app.undo_stack.last_mut()
+        {
+            *aa = after2;
+            dropped_edges.extend(dropped2);
+            app.redo_stack.clear();
+        } else {
+            panic!("expected coalesce");
+        }
+
+        let in2_edges = |app: &OctansApp| {
+            app.graph
+                .edges()
+                .filter(|e| e.to == g3 && e.to_port == "in2")
+                .count()
+        };
+        // post-session state: arity 3, wire GONE (pruned mid-session)
+        assert_eq!(in2_edges(&app), 0, "wire pruned mid-session");
+
+        app.undo();
+        assert_eq!(in2_edges(&app), 1, "undo restores original wire");
+
+        app.redo();
+        assert_eq!(
+            in2_edges(&app),
+            0,
+            "redo reproduces the post-session state (the mid-session prune included)"
+        );
+        app.undo();
+        assert_eq!(in2_edges(&app), 1, "the round trip is stable");
     }
 }

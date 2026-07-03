@@ -7,8 +7,10 @@
 pub mod canvas;
 pub mod composite_props;
 pub mod containers;
+pub mod fullscreen;
 pub mod history;
 pub mod inspector;
+pub mod keymap;
 pub mod layout;
 pub mod log_panel;
 pub mod model;
@@ -279,14 +281,15 @@ pub struct OctansApp {
     pub(crate) add_menu_filter: String,
     pub(crate) template_counter: usize,
     pub(crate) loop_count: usize,
-    /// Variant pickers for strategy-from-templates.
-    pub(crate) strat_a: usize,
-    pub(crate) strat_b: usize,
 
     /// Author-registered property renderers (Unity-style field drawers + node editors).
     pub(crate) property_renderers: crate::params::PropertyRenderers,
     /// Which tab the right side panel shows.
     pub(crate) right_tab: RightTab,
+    /// The right side panel's visibility (N toggles it, Blender-style).
+    pub(crate) show_right_panel: bool,
+    /// Rebindable keymap — the future keybind editor mutates this table.
+    pub(crate) keymap: Vec<keymap::Keybind>,
     /// Composites drawn collapsed (default is the expanded container box).
     pub(crate) collapsed: HashSet<usize>,
     /// Selected branch tab per composite node.
@@ -295,6 +298,8 @@ pub struct OctansApp {
     pub(crate) body_sel: Option<(usize, usize, usize)>,
     /// The template-node config being edited (keyed by `body_sel`).
     pub(crate) body_param_edit: Option<((usize, usize, usize), serde_json::Value)>,
+    /// An in-progress wire drag inside the fullscreen editor.
+    pub(crate) fs_wire: Option<crate::fullscreen::WireSrc>,
     /// Laid-out body views per template name (invalidated on any edit).
     pub(crate) body_cache: HashMap<String, crate::containers::BodyCache>,
     /// Per-composite container draw info, refreshed by `relayout`.
@@ -383,14 +388,15 @@ impl OctansApp {
             add_menu_at: None,
             add_menu_filter: String::new(),
             loop_count: 3,
-            strat_a: 0,
-            strat_b: 0,
             property_renderers: crate::params::PropertyRenderers::default(),
             right_tab: RightTab::Properties,
+            show_right_panel: true,
+            keymap: keymap::default_keymap(),
             collapsed: HashSet::new(),
             branch_tab_of: HashMap::new(),
             body_sel: None,
             body_param_edit: None,
+            fs_wire: None,
             body_cache: HashMap::new(),
             containers: HashMap::new(),
             undo_stack: Vec::new(),
@@ -579,13 +585,11 @@ impl OctansApp {
                 let strats: Vec<(usize, CompositeInfo)> = self
                     .composite_branches
                     .iter()
-                    .filter(|(_, i)| i.kind == "strategy" && i.branches.len() == 2)
+                    .filter(|(_, i)| i.kind == "strategy" && !i.branches.is_empty())
                     .map(|(id, i)| (*id, i.clone()))
                     .collect();
                 for (id, info) in strats {
-                    if let Some((node, handle)) =
-                        self.build_strategy(&info.branches[0], &info.branches[1])
-                    {
+                    if let Some((node, handle)) = self.build_strategy_n(&info.branches) {
                         self.graph.replace_node(NodeId(id), node);
                         self.strategies.push((NodeId(id), handle));
                     }
@@ -951,6 +955,25 @@ impl OctansApp {
                         ui.weak(v);
                     });
                 }
+                ui.separator();
+                ui.strong("keys (Blender-style)");
+                for b in &self.keymap {
+                    let chord = format!(
+                        "{}{}{}{:?}",
+                        if b.ctrl { "Ctrl+" } else { "" },
+                        if b.shift { "Shift+" } else { "" },
+                        if b.alt { "Alt+" } else { "" },
+                        b.key
+                    );
+                    ui.horizontal(|ui| {
+                        ui.monospace(format!("{chord:<26}"));
+                        ui.weak(b.desc);
+                    });
+                }
+                ui.small(
+                    "the keymap is data (keymap.rs) — a runtime keybind editor over it is \
+                     planned",
+                );
             });
         if !open {
             self.show_help = false;
@@ -1102,20 +1125,26 @@ impl eframe::App for OctansApp {
             .resizable(true)
             .default_height(160.0)
             .show(ctx, |ui| self.log_ui(ui));
-        egui::SidePanel::right("properties")
-            .resizable(true)
-            .default_width(340.0)
-            .show(ctx, |ui| {
-                ui.horizontal(|ui| {
-                    ui.selectable_value(&mut self.right_tab, RightTab::Properties, "🔧 properties");
-                    ui.selectable_value(&mut self.right_tab, RightTab::Profiler, "⏱ profiler");
+        if self.show_right_panel {
+            egui::SidePanel::right("properties")
+                .resizable(true)
+                .default_width(340.0)
+                .show(ctx, |ui| {
+                    ui.horizontal(|ui| {
+                        ui.selectable_value(
+                            &mut self.right_tab,
+                            RightTab::Properties,
+                            "🔧 properties",
+                        );
+                        ui.selectable_value(&mut self.right_tab, RightTab::Profiler, "⏱ profiler");
+                    });
+                    ui.separator();
+                    match self.right_tab {
+                        RightTab::Properties => self.properties_ui(ui, ctx),
+                        RightTab::Profiler => self.profiler_ui(ui),
+                    }
                 });
-                ui.separator();
-                match self.right_tab {
-                    RightTab::Properties => self.properties_ui(ui, ctx),
-                    RightTab::Profiler => self.profiler_ui(ui),
-                }
-            });
+        }
         egui::SidePanel::left("schedule")
             .resizable(true)
             .default_width(240.0)
@@ -1130,42 +1159,9 @@ impl eframe::App for OctansApp {
         self.add_menu_window(ctx);
         self.help_window(ctx);
 
-        // Delete the selected node with the Delete key (unless a text field has focus).
-        if let Some(sel) = self.selected {
-            if ctx.input(|i| i.key_pressed(egui::Key::Delete)) && !ctx.wants_keyboard_input() {
-                self.delete_node(sel);
-            }
-        }
-
-        // Duplicate (Ctrl+D) and fit-view (F).
-        if !ctx.wants_keyboard_input() {
-            if let Some(sel) = self.selected {
-                if ctx.input(|i| i.modifiers.command && i.key_pressed(egui::Key::D)) {
-                    self.duplicate_node(sel);
-                }
-            }
-            if ctx.input(|i| i.key_pressed(egui::Key::F) && i.modifiers.is_none()) {
-                self.fit_view();
-            }
-        }
-
-        // Undo / redo shortcuts (Ctrl+Z / Ctrl+Shift+Z or Ctrl+Y).
-        if !ctx.wants_keyboard_input() {
-            let (undo_press, redo_press) = ctx.input(|i| {
-                let z = i.key_pressed(egui::Key::Z);
-                let y = i.key_pressed(egui::Key::Y);
-                let cmd = i.modifiers.command;
-                (
-                    cmd && z && !i.modifiers.shift,
-                    cmd && (y || (z && i.modifiers.shift)),
-                )
-            });
-            if undo_press {
-                self.undo();
-            } else if redo_press {
-                self.redo();
-            }
-        }
+        // Everything keyboard goes through the data-driven, Blender-flavored keymap (see
+        // keymap.rs; a runtime keybind editor over the same table is planned).
+        self.handle_keys(ctx);
 
         // While playing, schedule the next repaint at the tick rate — *not* every monitor frame —
         // so we don't spin the CPU. When stopped/stepping we request nothing and egui idles

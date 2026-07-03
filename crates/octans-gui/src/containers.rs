@@ -37,6 +37,7 @@ pub(crate) struct ContainerDraw {
 
 /// A cached, laid-out body view for one template, plus its Blender-style boundary boxes: an
 /// input box on the left and an output box on the right that the zone's values flow through.
+#[derive(Clone)]
 pub(crate) struct BodyCache {
     pub view: ViewGraph,
     pub lay: Layout,

@@ -445,7 +445,11 @@ impl OctansApp {
                         }) = self.undo_stack.last_mut()
                         {
                             *a = after.clone();
-                            dropped_edges.extend(dropped);
+                            for d in dropped {
+                                if !dropped_edges.contains(&d) {
+                                    dropped_edges.push(d);
+                                }
+                            }
                             self.redo_stack.clear();
                         }
                     } else {

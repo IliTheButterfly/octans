@@ -390,10 +390,6 @@ impl OctansApp {
     /// Place a BranchSwitch over templates `a`/`b`: a `select` data input picks which branch
     /// runs each tick (recorded, undoable; the inspector shows the branches as tabs).
     pub fn add_branch_switch(&mut self, a: usize, b: usize) {
-        if a == b {
-            self.edit_error = Some("pick two different templates".into());
-            return;
-        }
         let (Some((na, sa)), Some((nb, sb))) = (self.templates.get(a), self.templates.get(b))
         else {
             return;
@@ -433,10 +429,6 @@ impl OctansApp {
 
     /// Place a Strategy over templates `a`/`b` (recorded, undoable; shows up in the Pyxis panel).
     pub fn add_strategy(&mut self, a: usize, b: usize) {
-        if a == b {
-            self.edit_error = Some("pick two different templates".into());
-            return;
-        }
         let (Some((na, sa)), Some((nb, sb))) = (self.templates.get(a), self.templates.get(b))
         else {
             return;
@@ -530,10 +522,6 @@ impl OctansApp {
         } else {
             ui.weak("shift-click nodes, then capture them as a template");
         }
-        ui.horizontal(|ui| {
-            ui.label("loop count");
-            ui.add(egui::DragValue::new(&mut self.loop_count).range(1..=64));
-        });
         let specs: Vec<(String, octans_core::BodySpec)> = self.templates.clone();
         for (i, (name, spec)) in specs.iter().enumerate() {
             ui.horizontal(|ui| {
@@ -560,10 +548,30 @@ impl OctansApp {
                 }
                 if ui
                     .small_button("🔁 loop")
-                    .on_hover_text("apply N times (repeat zone)")
+                    .on_hover_text("apply N times (repeat zone) — iteration count in 🔧")
                     .clicked()
                 {
                     action = Some(("loop", i));
+                }
+                if ui
+                    .small_button("🔀 switch")
+                    .on_hover_text(
+                        "a `select` input picks which case runs — cases start as this \
+                         template; add/swap branches in 🔧",
+                    )
+                    .clicked()
+                {
+                    action = Some(("branch_switch", i));
+                }
+                if ui
+                    .small_button("⚖ strategy")
+                    .on_hover_text(
+                        "a Pyxis-tunable node — variants start as this template; add/swap \
+                         them in 🔧",
+                    )
+                    .clicked()
+                {
+                    action = Some(("strategy", i));
                 }
             });
             egui::CollapsingHeader::new("peek inside")
@@ -571,50 +579,6 @@ impl OctansApp {
                 .show(ui, |ui| {
                     self.body_preview(ui, spec, 100.0);
                 });
-        }
-
-        // strategy-from-templates: pick two variants with matching boundaries
-        let mut make_strategy = false;
-        let mut make_branch_switch = false;
-        if self.templates.len() >= 2 {
-            ui.horizontal(|ui| {
-                ui.label("⚖");
-                let names: Vec<&str> = self.templates.iter().map(|(n, _)| n.as_str()).collect();
-                self.strat_a = self.strat_a.min(names.len() - 1);
-                self.strat_b = self.strat_b.min(names.len() - 1);
-                egui::ComboBox::from_id_salt("strat-a")
-                    .selected_text(names[self.strat_a].to_string())
-                    .show_ui(ui, |ui| {
-                        for (i, n) in names.iter().enumerate() {
-                            ui.selectable_value(&mut self.strat_a, i, *n);
-                        }
-                    });
-                ui.label("vs");
-                egui::ComboBox::from_id_salt("strat-b")
-                    .selected_text(names[self.strat_b].to_string())
-                    .show_ui(ui, |ui| {
-                        for (i, n) in names.iter().enumerate() {
-                            ui.selectable_value(&mut self.strat_b, i, *n);
-                        }
-                    });
-                if ui
-                    .button("➕ strategy")
-                    .on_hover_text("a tunable node with these two variants (see Pyxis panel)")
-                    .clicked()
-                {
-                    make_strategy = true;
-                }
-                if ui
-                    .button("🔀 branch switch")
-                    .on_hover_text(
-                        "Mindstorms-style: a `select` input picks which branch runs each tick \
-                         (inspector shows the branches as tabs)",
-                    )
-                    .clicked()
-                {
-                    make_branch_switch = true;
-                }
-            });
         }
 
         // --- zones: each frame on the canvas is an editable body — sync it back ---
@@ -659,14 +623,16 @@ impl OctansApp {
             }
         }
 
+        if let Some(("branch_switch", i)) = action {
+            self.add_branch_switch(i, i);
+            action = None;
+        }
+        if let Some(("strategy", i)) = action {
+            self.add_strategy(i, i);
+            action = None;
+        }
         if capture {
             self.capture_selection();
-        }
-        if make_strategy {
-            self.add_strategy(self.strat_a, self.strat_b);
-        }
-        if make_branch_switch {
-            self.add_branch_switch(self.strat_a, self.strat_b);
         }
         match action {
             Some(("group", i)) => self.instantiate_template(i),

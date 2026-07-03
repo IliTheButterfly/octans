@@ -646,3 +646,66 @@ mod container_tests {
         assert_eq!(port_names("wrap"), vec!["a", "b", "c"]);
     }
 }
+
+#[cfg(test)]
+mod nary_regression {
+    use crate::scene::SceneKind;
+    use crate::OctansApp;
+    use octans_core::{NodeId, Value};
+
+    /// Regression (review finding): syncing a template used by a switch with ≠2 branches must
+    /// neither panic (1 branch) nor silently truncate (3 branches).
+    #[test]
+    fn template_sync_preserves_n_ary_branch_lists() {
+        let mut app = OctansApp::from_scene(SceneKind::Branches);
+        let (sw, info) = app
+            .composite_branches
+            .iter()
+            .map(|(id, i)| (*id, i.clone()))
+            .next()
+            .unwrap();
+        // grow to 3 branches, then edit the shared template → rebuild must keep all 3
+        let mut three = info.clone();
+        three.branches.push("invert_t".into());
+        app.apply_composite_edit(sw, three);
+        assert_eq!(app.composite_branches[&sw].branches.len(), 3);
+        let spec = app
+            .templates
+            .iter()
+            .find(|(n, _)| n == "invert_t")
+            .map(|(_, s)| s.clone())
+            .unwrap();
+        assert!(app.set_template_undoable("invert_t", spec.clone(), false));
+        assert_eq!(
+            app.composite_branches[&sw].branches.len(),
+            3,
+            "rebuild kept all branches"
+        );
+        assert!(app.edit_error.is_none(), "{:?}", app.edit_error);
+
+        // shrink to ONE branch, then sync again → previously indexed branches[1] and panicked
+        let mut one = app.composite_branches[&sw].clone();
+        one.branches = vec!["blur_t".into()];
+        app.apply_composite_edit(sw, one);
+        assert_eq!(app.composite_branches[&sw].branches.len(), 1);
+        let bspec = app
+            .templates
+            .iter()
+            .find(|(n, _)| n == "blur_t")
+            .map(|(_, s)| s.clone())
+            .unwrap();
+        assert!(app.set_template_undoable("blur_t", bspec, false));
+        assert!(app.edit_error.is_none(), "{:?}", app.edit_error);
+        // engine still ticks: select clamps to the single branch
+        let (r, w) = (app.graph.node_count(), ());
+        let _ = (r, w);
+        let t = app.engine.as_mut().expect("compiles").run_tick(&app.graph);
+        assert!(t.ok(), "{:?}", t.faults);
+        // and the socketed select can exceed the branch count safely
+        let _ = app
+            .graph
+            .set_input_default(NodeId(sw), "select", Value::new(7u32));
+        let t = app.engine.as_mut().unwrap().run_tick(&app.graph);
+        assert!(t.ok(), "select clamps: {:?}", t.faults);
+    }
+}

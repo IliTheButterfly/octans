@@ -9,7 +9,6 @@
 //! workflow: bodies live in the main view, composites consume them.
 
 use crate::OctansApp;
-use eframe::egui::{self, Color32};
 use octans_core::NodeId;
 
 impl OctansApp {
@@ -47,99 +46,6 @@ impl OctansApp {
             _ => None,
         }
         .map(|s| s.min(info.branches.len().saturating_sub(1)))
-    }
-
-    /// The fullscreen composite view: tabs per branch, a large body render, unfold-as-zone.
-    pub(crate) fn expanded_window(&mut self, ctx: &egui::Context) {
-        let Some(id) = self.expanded else {
-            return;
-        };
-        let Some(info) = self.composite_branches.get(&id).cloned() else {
-            self.expanded = None;
-            return;
-        };
-        if ctx.input(|i| i.key_pressed(egui::Key::Escape)) {
-            self.expanded = None;
-            return;
-        }
-        let node_label = self
-            .graph
-            .node(NodeId(id))
-            .map(|n| n.node_type().rsplit('.').next().unwrap_or("?").to_string())
-            .unwrap_or_else(|| "?".into());
-        let live = self.live_branch(id);
-
-        let screen = ctx.screen_rect().shrink(28.0);
-        let mut open = true;
-        let mut unfold: Option<String> = None;
-        egui::Window::new(format!("⛶ {node_label} #{id}"))
-            .open(&mut open)
-            .collapsible(false)
-            .fixed_rect(screen)
-            .show(ctx, |ui| {
-                ui.horizontal(|ui| {
-                    for (i, name) in info.branches.iter().enumerate() {
-                        let is_live = live == Some(i);
-                        let label = if is_live {
-                            format!("● {name}")
-                        } else {
-                            name.clone()
-                        };
-                        let resp = ui.selectable_label(self.branch_tab == i, label);
-                        if is_live {
-                            resp.clone().on_hover_text("this branch ran last tick");
-                        }
-                        if resp.clicked() {
-                            self.branch_tab = i;
-                        }
-                    }
-                    if info.kind == "loop" {
-                        ui.weak(format!("× {}", info.count));
-                    }
-                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        ui.weak("Esc closes");
-                        let tab = self.branch_tab.min(info.branches.len().saturating_sub(1));
-                        if ui
-                            .button("⇩ unfold into canvas")
-                            .on_hover_text(
-                                "inline this branch's nodes into the main view (its frame is \
-                                 the zone) — edit them there, then ♻ sync the zone",
-                            )
-                            .clicked()
-                        {
-                            unfold = Some(info.branches[tab].clone());
-                        }
-                    });
-                });
-                ui.separator();
-                let tab = self.branch_tab.min(info.branches.len().saturating_sub(1));
-                match self
-                    .templates
-                    .iter()
-                    .find(|(n, _)| *n == info.branches[tab])
-                    .cloned()
-                {
-                    Some((_, spec)) => {
-                        let h = ui.available_height() - 24.0;
-                        self.body_preview(ui, &spec, h.max(120.0));
-                    }
-                    None => {
-                        ui.colored_label(
-                            Color32::from_rgb(230, 170, 70),
-                            "template no longer exists",
-                        );
-                    }
-                }
-            });
-        if let Some(name) = unfold {
-            if let Some(idx) = self.templates.iter().position(|(n, _)| *n == name) {
-                self.instantiate_template(idx);
-                self.expanded = None;
-            }
-        }
-        if !open {
-            self.expanded = None;
-        }
     }
 
     /// Replace (or create) a named template — validated first — recording an undoable
@@ -372,9 +278,7 @@ impl OctansApp {
         for (id, info) in affected {
             let rebuilt: Option<Box<dyn octans_core::Node>> = match info.kind.as_str() {
                 "strategy" => {
-                    if let Some((node, handle)) =
-                        self.build_strategy(&info.branches[0], &info.branches[1])
-                    {
+                    if let Some((node, handle)) = self.build_strategy_n(&info.branches) {
                         self.strategies.retain(|(n, _)| n.0 != id);
                         self.strategies.push((NodeId(id), handle));
                         Some(node)
@@ -382,7 +286,7 @@ impl OctansApp {
                         None
                     }
                 }
-                "branch_switch" => self.build_branch_switch(&info.branches[0], &info.branches[1]),
+                "branch_switch" => self.build_branch_switch_n(&info.branches),
                 kind => self.build_composite(kind, &info.branches[0], info.count),
             };
             match rebuilt {
