@@ -20,9 +20,11 @@ pub struct Scene {
     pub frames: Vec<(String, Vec<usize>)>,
 }
 
-/// Which built-in scene to show.
+/// Which built-in scene to show. `Blank` is an empty canvas to build your own scene on (then
+/// File → Save it out and Load it back — your own scenes are just saved graphs).
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum SceneKind {
+    Blank,
     Tracker,
     Diagnostics,
     Robustness,
@@ -33,7 +35,8 @@ pub enum SceneKind {
 }
 
 impl SceneKind {
-    pub const ALL: [SceneKind; 7] = [
+    pub const ALL: [SceneKind; 8] = [
+        SceneKind::Blank,
         SceneKind::Tracker,
         SceneKind::Diagnostics,
         SceneKind::Robustness,
@@ -45,6 +48,7 @@ impl SceneKind {
 
     pub fn label(self) -> &'static str {
         match self {
+            SceneKind::Blank => "✨ blank",
             SceneKind::Tracker => "tracker",
             SceneKind::Diagnostics => "diagnostics",
             SceneKind::Robustness => "robustness",
@@ -56,6 +60,7 @@ impl SceneKind {
     }
     pub fn build(self) -> Scene {
         match self {
+            SceneKind::Blank => Scene::plain(blank()),
             SceneKind::Tracker => tracker(),
             SceneKind::Diagnostics => Scene::plain(diagnostics()),
             SceneKind::Robustness => Scene::plain(robustness()),
@@ -106,6 +111,14 @@ fn scene_registry() -> Registry {
     register_node_types(&mut reg);
     register_tracking_types(&mut reg);
     reg
+}
+
+/// An empty canvas — the starting point for building your own scene (add nodes from the palette,
+/// then File → Save). Registers every type so any catalog node wires up.
+fn blank() -> (Graph, Mira) {
+    let g = Graph::new(scene_registry());
+    let engine = Mira::compile(&g).expect("empty graph compiles");
+    (g, engine)
 }
 
 /// Multi-camera tracker, data-parallel: MovingPoint → N×CameraSim → Gather frames →
