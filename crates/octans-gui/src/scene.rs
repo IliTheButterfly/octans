@@ -2,8 +2,8 @@
 //! ready to tick — mirroring `octans-nodes/examples/{tracker,diagnostics}.rs`.
 
 use octans_core::{
-    group, register_primitives, Context, Gather, Graph, Inputs, Mira, Node, NodeId, Outputs,
-    PortSpec, RegisteredType, Registry, Strategy, StrategyHandle,
+    group, Context, Gather, Graph, Inputs, Mira, Node, NodeId, Outputs, PortSpec, RegisteredType,
+    Registry, Strategy, StrategyHandle,
 };
 use octans_nodes::*;
 use std::any::Any;
@@ -96,6 +96,18 @@ fn std_factories() -> std::sync::Arc<octans_core::NodeRegistry> {
     std::sync::Arc::new(f)
 }
 
+/// A type registry with EVERY registered type (primitives + std nodes + tracking). Every editable
+/// scene graph uses this, because the palette can drop any catalog node — so its output type must
+/// already be registered, or wiring it fails with `UnregisteredType` (e.g. an `octans.track.pt3`
+/// from CombineXYZ in a scene that only registered primitives).
+fn scene_registry() -> Registry {
+    let mut reg = Registry::new();
+    octans_core::register_primitives(&mut reg);
+    register_node_types(&mut reg);
+    register_tracking_types(&mut reg);
+    reg
+}
+
 /// Multi-camera tracker, data-parallel: MovingPoint → N×CameraSim → Gather frames →
 /// Map(detect body over the lanes, one per camera) → Triangulate. The `Map` replaces the old
 /// hand-unrolled N copies of the detect pipeline — it scales to any camera count and fans the
@@ -105,10 +117,7 @@ pub fn tracker() -> Scene {
     let (w, h, f) = (256usize, 256usize, 400.0f64);
     let centers = [[-1.0, 0.0, 0.0], [1.0, 0.0, 0.0], [0.0, -1.0, 0.0]];
 
-    let mut reg = Registry::new();
-    register_primitives(&mut reg);
-    register_node_types(&mut reg);
-    register_tracking_types(&mut reg);
+    let reg = scene_registry();
     let mut g = Graph::new(reg);
     let facs = std_factories();
 
@@ -175,9 +184,7 @@ pub fn tracker() -> Scene {
 
 /// Diagnostics demo: camera → threshold → blob-count → Probe → Log + LogFmt (exercises the log).
 pub fn diagnostics() -> (Graph, Mira) {
-    let mut reg = Registry::new();
-    register_primitives(&mut reg);
-    register_node_types(&mut reg);
+    let reg = scene_registry();
     let mut g = Graph::new(reg);
 
     let cam = g.add(SyntheticCamera {
@@ -205,8 +212,7 @@ pub fn diagnostics() -> (Graph, Mira) {
 /// resulting missing input (fault cascade), an intermittent source whose consumers skip on even
 /// ticks (skip cascade), and a healthy chain for contrast. Drives the fault/skip visualization.
 pub fn robustness() -> (Graph, Mira) {
-    let mut reg = Registry::new();
-    register_primitives(&mut reg);
+    let reg = scene_registry();
     let mut g = Graph::new(reg);
 
     // healthy chain (stays green)
@@ -235,10 +241,7 @@ pub fn robustness() -> (Graph, Mira) {
 /// node. Pyxis benchmarks them on the live hardware and picks the faster verified one.
 pub fn strategy_scene() -> (Graph, Mira, Vec<(NodeId, StrategyHandle)>) {
     let (w, h, f) = (64usize, 64usize, 100.0f64);
-    let mut reg = Registry::new();
-    register_primitives(&mut reg);
-    register_node_types(&mut reg);
-    register_tracking_types(&mut reg);
+    let reg = scene_registry();
     let mut g = Graph::new(reg);
 
     let cam = g.add(SyntheticCamera {
@@ -270,9 +273,7 @@ pub fn strategy_scene() -> (Graph, Mira, Vec<(NodeId, StrategyHandle)>) {
 /// A tour of the math/logic library: `Time → ×0.15 → sin → MapRange[60..200] → byte` animates a
 /// camera's threshold, so the blob count pulses over time (watch it in the log + sparklines).
 pub fn playground() -> (Graph, Mira) {
-    let mut reg = Registry::new();
-    register_primitives(&mut reg);
-    register_node_types(&mut reg);
+    let reg = scene_registry();
     let mut g = Graph::new(reg);
 
     let cam = g.add(SyntheticCamera {
@@ -332,9 +333,7 @@ pub fn playground() -> (Graph, Mira) {
 pub fn branches() -> Scene {
     use octans_core::{BodySpec, BranchSwitch, GroupTemplate, Value};
     let facs = std_factories();
-    let mut reg = Registry::new();
-    register_primitives(&mut reg);
-    register_node_types(&mut reg);
+    let reg = scene_registry();
     let mut g = Graph::new(reg);
 
     let body = |ty: &str, cfg: serde_json::Value| -> BodySpec {
@@ -414,8 +413,7 @@ pub fn branches() -> Scene {
 pub fn loops() -> Scene {
     use octans_core::{BodySpec, GroupTemplate, Loop, TypeSpec, Value};
     let facs = std_factories();
-    let mut reg = Registry::new();
-    register_primitives(&mut reg);
+    let reg = scene_registry();
     let mut g = Graph::new(reg);
 
     // (a, b) → (a+b, a): boundary pairs a↔s, b↔t after name sorting.
@@ -586,6 +584,27 @@ impl Node for EchoI32 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Every scene's graph registry knows the tracking types, so a `Pt3` wire (CombineXYZ →
+    /// CameraSim.point) connects instead of failing with `UnregisteredType`.
+    #[test]
+    fn every_scene_accepts_a_tracking_type_wire() {
+        for kind in SceneKind::ALL {
+            let mut app = crate::OctansApp::from_scene(kind);
+            let c = app
+                .add_node_from_catalog("octans.vector.combine_xyz")
+                .expect("combine_xyz in catalog");
+            let cam = app
+                .add_node_from_catalog("octans.track.camera_sim")
+                .expect("camera_sim in catalog");
+            assert!(
+                app.graph.can_connect(c, "vector", cam, "point").is_ok(),
+                "{}: Pt3 wire rejected: {:?}",
+                kind.label(),
+                app.graph.can_connect(c, "vector", cam, "point")
+            );
+        }
+    }
 
     #[test]
     fn graph_scenes_compile_and_tick_headlessly() {
