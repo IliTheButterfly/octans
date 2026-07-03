@@ -337,6 +337,9 @@ impl OctansApp {
 
         // Collect (box side, box index, delta) drag to apply after the immutable-ish draw.
         let mut drags: Vec<(bool, usize, egui::Vec2)> = Vec::new();
+        // Boundary-port pins `(is_input, boundary idx, screen pos)` — interacted AFTER the box
+        // move-interacts so a wire-drag off a pin wins over dragging the whole box.
+        let mut pin_hits: Vec<(bool, usize, egui::Pos2)> = Vec::new();
         let level = self.edit_stack.last().unwrap();
         for (is_in, boxes) in [(true, &level.in_boxes), (false, &level.out_boxes)] {
             let bnd = if is_in {
@@ -373,6 +376,7 @@ impl OctansApp {
                     let px = if is_in { bx.pos.x + box_w } else { bx.pos.x };
                     let pin = cam.to_screen(egui::pos2(px, wy), origin);
                     painter.circle_filled(pin, (3.5 * zoom).max(2.0), edge);
+                    pin_hits.push((is_in, pidx, pin));
                     let (tx, align) = if is_in {
                         (bx.pos.x + box_w - 8.0, Align2::RIGHT_CENTER)
                     } else {
@@ -442,6 +446,58 @@ impl OctansApp {
             self.selected = None;
             self.sel_set.clear();
             self.body_sel = None;
+        }
+
+        // Wire-drag off a boundary pin to REBIND which inner (node, port) it maps to — the
+        // Blender "reroute the group I/O" gesture. Drag from a Group-Input pin and drop on an
+        // inner node's input; drag from a Group-Output pin and drop on an inner node's output.
+        // Registered here (after the box move-interacts) so a pin drag wins over moving the box.
+        let reach = 16.0 * zoom.max(0.6);
+        let mut rebind: Option<(bool, usize, usize, String)> = None;
+        for (is_in, pidx, pin) in pin_hits {
+            let hit = egui::Rect::from_center_size(pin, egui::Vec2::splat((10.0 * zoom).max(7.0)));
+            let resp = ui.interact(
+                hit,
+                egui::Id::new(("iface-pin", is_in, pidx)),
+                egui::Sense::drag(),
+            );
+            if resp.dragged() {
+                if let Some(cur) = resp.interact_pointer_pos() {
+                    painter.line_segment([pin, cur], egui::Stroke::new(2.0, edge));
+                }
+            }
+            if resp.drag_stopped() {
+                if let Some(cur) = resp.interact_pointer_pos() {
+                    // An input boundary rebinds onto an inner INPUT pin; an output boundary onto
+                    // an inner OUTPUT pin. Pick the nearest within reach.
+                    let map = if is_in { in_pin } else { out_pin };
+                    let best = map
+                        .iter()
+                        .map(|((n, p), pos)| ((*n, p.clone()), pos.distance(cur)))
+                        .filter(|(_, d)| *d <= reach)
+                        .min_by(|a, b| a.1.total_cmp(&b.1));
+                    if let Some(((n, p), _)) = best {
+                        rebind = Some((is_in, pidx, n, p));
+                    }
+                }
+            }
+            resp.on_hover_text("drag to re-bind this group port to another inner socket");
+        }
+        if let Some((is_in, pidx, node, port)) = rebind {
+            if let Some(level) = self.edit_stack.last_mut() {
+                let bnd = if is_in {
+                    &mut level.orig_inputs
+                } else {
+                    &mut level.orig_outputs
+                };
+                if let Some(b) = bnd.get_mut(pidx) {
+                    b.node = node;
+                    b.port = port;
+                }
+            }
+            // Only the boundary spec changed (not the body graph), so the interface boxes just
+            // redraw against the new endpoint next frame; the parent composite's port + wires
+            // follow this boundary when the body is written back on exit.
         }
     }
 
