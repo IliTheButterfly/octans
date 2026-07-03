@@ -16,6 +16,14 @@ use octans_core::{
 };
 use std::collections::{HashMap, HashSet};
 
+/// A movable interface box (Blender's Group Input / Group Output node): a labeled box at a world
+/// position holding a subset of the boundary ports (by index into the level's inputs/outputs).
+/// One box = all ports stacked; split ports into more boxes to scatter them near their use.
+pub(crate) struct IfaceBox {
+    pub(crate) pos: egui::Pos2,
+    pub(crate) ports: Vec<usize>,
+}
+
 /// One saved editing level (the parent document while you edit a child body).
 pub(crate) struct EditLevel {
     /// The template this level's child body writes back into.
@@ -27,6 +35,9 @@ pub(crate) struct EditLevel {
     pub(crate) composite_id: usize,
     /// Boundary renames made inside this body, to migrate the parent composite's wires on exit.
     pub(crate) renames: Vec<(bool, String, String)>,
+    /// Movable Group-Input / Group-Output boxes (lazily initialized to one box each).
+    pub(crate) in_boxes: Vec<IfaceBox>,
+    pub(crate) out_boxes: Vec<IfaceBox>,
     /// A human label for the breadcrumb (the composite kind + template name).
     pub(crate) crumb: String,
 
@@ -111,6 +122,8 @@ impl OctansApp {
             orig_outputs: spec.outputs.clone(),
             composite_id: id,
             renames: Vec::new(),
+            in_boxes: Vec::new(),
+            out_boxes: Vec::new(),
             crumb,
             graph: std::mem::replace(&mut self.graph, child),
             engine: self.engine.take(),
@@ -267,12 +280,223 @@ impl OctansApp {
         self.rebuild_after_edit();
     }
 
-    /// The boundary contract of the body currently being edited (its loop/group in & out ports),
-    /// or `None` at the top level. The canvas draws these as interface markers on the ports.
-    pub(crate) fn current_boundaries(&self) -> Option<(Vec<BoundarySpec>, Vec<BoundarySpec>)> {
-        self.edit_stack
-            .last()
-            .map(|l| (l.orig_inputs.clone(), l.orig_outputs.clone()))
+    /// Draw the movable Group-Input / Group-Output boxes for the body being edited: each box is
+    /// draggable, wired to the inner ports its boundaries map to, and clicking one opens the
+    /// interface editor. Lazily initialized to one in-box + one out-box flanking the body.
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn draw_interface_boxes(
+        &mut self,
+        ui: &mut egui::Ui,
+        painter: &egui::Painter,
+        origin: egui::Pos2,
+        cam: Camera,
+        in_pin: &HashMap<(usize, String), egui::Pos2>,
+        out_pin: &HashMap<(usize, String), egui::Pos2>,
+    ) {
+        use eframe::egui::{Align2, Color32, CornerRadius, FontId, Stroke, StrokeKind};
+        if self.edit_stack.is_empty() {
+            return;
+        }
+        // Lazy init: place one box each, flanking the body bounds.
+        let mut bounds: Option<egui::Rect> = None;
+        for r in &self.layout.rects {
+            bounds = Some(bounds.map_or(*r, |b| b.union(*r)));
+        }
+        let b = bounds.unwrap_or(egui::Rect::from_min_size(
+            egui::pos2(0.0, 0.0),
+            egui::vec2(200.0, 120.0),
+        ));
+        {
+            let level = self.edit_stack.last_mut().unwrap();
+            if level.in_boxes.is_empty() && !level.orig_inputs.is_empty() {
+                level.in_boxes.push(IfaceBox {
+                    pos: egui::pos2(b.min.x - 190.0, b.min.y),
+                    ports: (0..level.orig_inputs.len()).collect(),
+                });
+            }
+            if level.out_boxes.is_empty() && !level.orig_outputs.is_empty() {
+                level.out_boxes.push(IfaceBox {
+                    pos: egui::pos2(b.max.x + 60.0, b.min.y),
+                    ports: (0..level.orig_outputs.len()).collect(),
+                });
+            }
+        }
+
+        let zoom = cam.zoom;
+        let sel = self.iface_selected;
+        let edge = if sel {
+            crate::theme::ACCENT
+        } else {
+            Color32::from_rgb(90, 150, 150)
+        };
+        let title_font = FontId::monospace((11.0 * zoom).max(8.0));
+        let row_h = 18.0;
+        let title_h = 20.0;
+        let box_w = 132.0;
+        let mut clicked = false;
+
+        // Collect (box side, box index, delta) drag to apply after the immutable-ish draw.
+        let mut drags: Vec<(bool, usize, egui::Vec2)> = Vec::new();
+        let level = self.edit_stack.last().unwrap();
+        for (is_in, boxes) in [(true, &level.in_boxes), (false, &level.out_boxes)] {
+            let bnd = if is_in {
+                &level.orig_inputs
+            } else {
+                &level.orig_outputs
+            };
+            for (bi, bx) in boxes.iter().enumerate() {
+                let h = title_h + bx.ports.len().max(1) as f32 * row_h + 6.0;
+                let wr = egui::Rect::from_min_size(bx.pos, egui::vec2(box_w, h));
+                let r = cam.to_screen_rect(wr, origin);
+                painter.rect_filled(r, CornerRadius::same(5), Color32::from_rgb(40, 54, 54));
+                painter.rect_stroke(
+                    r,
+                    CornerRadius::same(5),
+                    Stroke::new(if sel { 1.5 } else { 1.0 }, edge),
+                    StrokeKind::Inside,
+                );
+                painter.text(
+                    r.min + egui::vec2(6.0, 3.0),
+                    Align2::LEFT_TOP,
+                    if is_in {
+                        "⇥ group in"
+                    } else {
+                        "group out ⇥"
+                    },
+                    title_font.clone(),
+                    Color32::from_gray(205),
+                );
+                for (row, &pidx) in bx.ports.iter().enumerate() {
+                    let Some(bspec) = bnd.get(pidx) else { continue };
+                    let wy = bx.pos.y + title_h + (row as f32 + 0.5) * row_h;
+                    // pin on the right (in-box: outputs into the body) or left (out-box).
+                    let px = if is_in { bx.pos.x + box_w } else { bx.pos.x };
+                    let pin = cam.to_screen(egui::pos2(px, wy), origin);
+                    painter.circle_filled(pin, (3.5 * zoom).max(2.0), edge);
+                    let (tx, align) = if is_in {
+                        (bx.pos.x + box_w - 8.0, Align2::RIGHT_CENTER)
+                    } else {
+                        (bx.pos.x + 8.0, Align2::LEFT_CENTER)
+                    };
+                    painter.text(
+                        cam.to_screen(egui::pos2(tx, wy), origin),
+                        align,
+                        &bspec.name,
+                        title_font.clone(),
+                        Color32::from_gray(210),
+                    );
+                    // connector to the inner port this boundary maps to
+                    let inner = if is_in {
+                        in_pin.get(&(bspec.node, bspec.port.clone()))
+                    } else {
+                        out_pin.get(&(bspec.node, bspec.port.clone()))
+                    };
+                    if let Some(&ip) = inner {
+                        let (a, z) = if is_in { (pin, ip) } else { (ip, pin) };
+                        painter.line_segment([a, z], Stroke::new(1.5, edge));
+                    }
+                }
+                let resp = ui.interact(
+                    r,
+                    egui::Id::new(("iface-box", is_in, bi)),
+                    egui::Sense::click_and_drag(),
+                );
+                if resp.dragged() {
+                    drags.push((is_in, bi, resp.drag_delta()));
+                }
+                if resp.clicked() {
+                    clicked = true;
+                }
+                resp.on_hover_text("group interface — drag to move, click to edit its ports");
+            }
+        }
+        // Apply drags + selection after the borrow ends.
+        if !drags.is_empty() {
+            let level = self.edit_stack.last_mut().unwrap();
+            for (is_in, bi, d) in drags {
+                let boxes = if is_in {
+                    &mut level.in_boxes
+                } else {
+                    &mut level.out_boxes
+                };
+                if let Some(bx) = boxes.get_mut(bi) {
+                    bx.pos += d / zoom;
+                }
+            }
+        }
+        if clicked {
+            self.iface_selected = true;
+            self.selected = None;
+            self.sel_set.clear();
+            self.body_sel = None;
+        }
+    }
+
+    /// Split a boundary port into its own new interface box, offset from the body (Blender's
+    /// "duplicate the Group Input" — scatter a socket near where it's used).
+    pub(crate) fn split_iface_port(&mut self, is_input: bool, port_idx: usize) {
+        let Some(level) = self.edit_stack.last_mut() else {
+            return;
+        };
+        let boxes = if is_input {
+            &mut level.in_boxes
+        } else {
+            &mut level.out_boxes
+        };
+        // remove it from whatever box holds it
+        let mut pos = egui::pos2(0.0, 0.0);
+        for bx in boxes.iter_mut() {
+            if let Some(k) = bx.ports.iter().position(|&p| p == port_idx) {
+                bx.ports.remove(k);
+                pos = bx.pos + egui::vec2(0.0, 70.0);
+            }
+        }
+        boxes.retain(|bx| !bx.ports.is_empty());
+        boxes.push(IfaceBox {
+            pos,
+            ports: vec![port_idx],
+        });
+    }
+
+    /// Reset the interface layout to a single in-box + out-box (re-stack).
+    pub(crate) fn restack_iface(&mut self) {
+        if let Some(level) = self.edit_stack.last_mut() {
+            level.in_boxes.clear();
+            level.out_boxes.clear();
+        }
+    }
+
+    /// Keep interface-box port indices valid after a boundary is added/removed.
+    fn iface_boxes_after_add(&mut self, is_input: bool, new_idx: usize) {
+        if let Some(level) = self.edit_stack.last_mut() {
+            let boxes = if is_input {
+                &mut level.in_boxes
+            } else {
+                &mut level.out_boxes
+            };
+            if let Some(first) = boxes.first_mut() {
+                first.ports.push(new_idx);
+            }
+        }
+    }
+
+    fn iface_boxes_after_remove(&mut self, is_input: bool, removed: usize) {
+        if let Some(level) = self.edit_stack.last_mut() {
+            let boxes = if is_input {
+                &mut level.in_boxes
+            } else {
+                &mut level.out_boxes
+            };
+            for bx in boxes.iter_mut() {
+                bx.ports.retain(|&p| p != removed);
+                for p in bx.ports.iter_mut() {
+                    if *p > removed {
+                        *p -= 1;
+                    }
+                }
+            }
+            boxes.retain(|bx| !bx.ports.is_empty());
+        }
     }
 
     /// Pop back to a given stack depth (breadcrumb click). `depth` is the number of levels that
@@ -317,6 +541,7 @@ impl OctansApp {
             "the in/out ports of `{}` — what flows into and out of this zone",
             level.template_name
         ));
+        ui.small("⧉ splits a port into its own movable box · drag boxes on the canvas");
         ui.separator();
 
         // Inner ports available to expose as new boundaries (unconnected, not already a boundary).
@@ -357,6 +582,8 @@ impl OctansApp {
             Rename(bool, usize, String),
             Remove(bool, usize),
             Add(bool, usize, String),
+            Split(bool, usize),
+            Restack,
         }
         let mut edit: Option<IfaceEdit> = None;
         let level = self.edit_stack.last().unwrap();
@@ -375,6 +602,13 @@ impl OctansApp {
                     edit = Some(IfaceEdit::Rename(true, i, nm));
                 }
                 ui.weak(format!("#{}·{}", b.node, b.port));
+                if ui
+                    .small_button("⧉")
+                    .on_hover_text("move to its own box")
+                    .clicked()
+                {
+                    edit = Some(IfaceEdit::Split(true, i));
+                }
                 if level.orig_inputs.len() > 1 && ui.small_button("✕").clicked() {
                     edit = Some(IfaceEdit::Remove(true, i));
                 }
@@ -405,6 +639,13 @@ impl OctansApp {
                     edit = Some(IfaceEdit::Rename(false, i, nm));
                 }
                 ui.weak(format!("#{}·{}", b.node, b.port));
+                if ui
+                    .small_button("⧉")
+                    .on_hover_text("move to its own box")
+                    .clicked()
+                {
+                    edit = Some(IfaceEdit::Split(false, i));
+                }
                 if level.orig_outputs.len() > 1 && ui.small_button("✕").clicked() {
                     edit = Some(IfaceEdit::Remove(false, i));
                 }
@@ -421,53 +662,90 @@ impl OctansApp {
             });
         }
 
+        ui.separator();
+        if ui
+            .button("⤢ restack boxes")
+            .on_hover_text("collapse the interface back to one input box + one output box")
+            .clicked()
+        {
+            edit = Some(IfaceEdit::Restack);
+        }
+
         // Apply to the level's boundary contract (written to the template + migrated on exit).
+        // Boundary add/remove shifts port indices, so the interface boxes must be re-indexed
+        // afterward (done outside the `level` borrow via the post-action).
+        enum Post {
+            Added(bool, usize),
+            Removed(bool, usize),
+            Split(bool, usize),
+            Restack,
+        }
+        let mut post: Option<Post> = None;
         if let Some(e) = edit {
-            let level = self.edit_stack.last_mut().unwrap();
-            match e {
-                IfaceEdit::Rename(is_in, i, new) => {
-                    let list = if is_in {
-                        &mut level.orig_inputs
-                    } else {
-                        &mut level.orig_outputs
-                    };
-                    if list.iter().all(|b| b.name != new) {
-                        let old = std::mem::replace(&mut list[i].name, new.clone());
-                        level.renames.push((is_in, old, new));
-                    }
-                }
-                IfaceEdit::Remove(is_in, i) => {
-                    let list = if is_in {
-                        &mut level.orig_inputs
-                    } else {
-                        &mut level.orig_outputs
-                    };
-                    list.remove(i);
-                }
-                IfaceEdit::Add(is_in, node, port) => {
-                    let base = port.clone();
-                    let name = {
-                        let taken = |n: &str| {
-                            level.orig_inputs.iter().any(|b| b.name == n)
-                                || level.orig_outputs.iter().any(|b| b.name == n)
-                        };
-                        if taken(&base) {
-                            (2..)
-                                .map(|k| format!("{base}_{k}"))
-                                .find(|n| !taken(n))
-                                .unwrap()
+            // Split/Restack don't touch the boundary contract — defer to the post section.
+            if let IfaceEdit::Split(is_in, i) = e {
+                post = Some(Post::Split(is_in, i));
+            } else if let IfaceEdit::Restack = e {
+                post = Some(Post::Restack);
+            } else {
+                let level = self.edit_stack.last_mut().unwrap();
+                match e {
+                    IfaceEdit::Rename(is_in, i, new) => {
+                        let list = if is_in {
+                            &mut level.orig_inputs
                         } else {
-                            base
+                            &mut level.orig_outputs
+                        };
+                        if list.iter().all(|b| b.name != new) {
+                            let old = std::mem::replace(&mut list[i].name, new.clone());
+                            level.renames.push((is_in, old, new));
                         }
-                    };
-                    let bs = BoundarySpec { name, node, port };
-                    if is_in {
-                        level.orig_inputs.push(bs);
-                    } else {
-                        level.orig_outputs.push(bs);
                     }
+                    IfaceEdit::Remove(is_in, i) => {
+                        let list = if is_in {
+                            &mut level.orig_inputs
+                        } else {
+                            &mut level.orig_outputs
+                        };
+                        list.remove(i);
+                        post = Some(Post::Removed(is_in, i));
+                    }
+                    IfaceEdit::Add(is_in, node, port) => {
+                        let base = port.clone();
+                        let name = {
+                            let taken = |n: &str| {
+                                level.orig_inputs.iter().any(|b| b.name == n)
+                                    || level.orig_outputs.iter().any(|b| b.name == n)
+                            };
+                            if taken(&base) {
+                                (2..)
+                                    .map(|k| format!("{base}_{k}"))
+                                    .find(|n| !taken(n))
+                                    .unwrap()
+                            } else {
+                                base
+                            }
+                        };
+                        let bs = BoundarySpec { name, node, port };
+                        let idx = if is_in {
+                            level.orig_inputs.push(bs);
+                            level.orig_inputs.len() - 1
+                        } else {
+                            level.orig_outputs.push(bs);
+                            level.orig_outputs.len() - 1
+                        };
+                        post = Some(Post::Added(is_in, idx));
+                    }
+                    IfaceEdit::Split(..) | IfaceEdit::Restack => unreachable!(),
                 }
             }
+        }
+        match post {
+            Some(Post::Added(is_in, idx)) => self.iface_boxes_after_add(is_in, idx),
+            Some(Post::Removed(is_in, idx)) => self.iface_boxes_after_remove(is_in, idx),
+            Some(Post::Split(is_in, i)) => self.split_iface_port(is_in, i),
+            Some(Post::Restack) => self.restack_iface(),
+            None => {}
         }
     }
 
@@ -590,6 +868,7 @@ mod tests {
 mod iface_tests {
     use crate::scene::SceneKind;
     use crate::OctansApp;
+    use eframe::egui;
     use octans_core::NodeId;
 
     fn fib_loop(app: &OctansApp) -> NodeId {
@@ -677,5 +956,75 @@ mod iface_tests {
             "scene switch abandoned the recursion"
         );
         assert!(!app.iface_selected);
+    }
+
+    /// Splitting a boundary port moves it out of the stacked box into its own box; restack
+    /// collapses everything back to a single box.
+    #[test]
+    fn split_then_restack_iface_boxes() {
+        let mut app = OctansApp::from_scene(SceneKind::Loops);
+        let fib = fib_loop(&app);
+        app.enter_composite(fib.0);
+        // seed one input box holding all input boundaries
+        let n_in = app.edit_stack.last().unwrap().orig_inputs.len();
+        assert!(n_in >= 2, "fib loop exposes ≥2 inputs");
+        {
+            let level = app.edit_stack.last_mut().unwrap();
+            level.in_boxes.push(crate::navigate::IfaceBox {
+                pos: egui::pos2(0.0, 0.0),
+                ports: (0..n_in).collect(),
+            });
+        }
+        app.split_iface_port(true, 0);
+        {
+            let level = app.edit_stack.last().unwrap();
+            assert_eq!(level.in_boxes.len(), 2, "split created a second box");
+            assert!(
+                level.in_boxes.iter().any(|b| b.ports == vec![0]),
+                "port 0 is alone in its own box"
+            );
+            let stacked = level.in_boxes.iter().find(|b| b.ports.len() > 1);
+            assert!(
+                stacked.map(|b| !b.ports.contains(&0)).unwrap_or(true),
+                "port 0 removed from the stacked box"
+            );
+        }
+        app.restack_iface();
+        assert!(
+            app.edit_stack.last().unwrap().in_boxes.is_empty(),
+            "restack cleared the boxes for lazy re-init"
+        );
+    }
+
+    /// Removing a boundary re-indexes the interface boxes: the removed port drops out and every
+    /// higher index shifts down by one (so boxes keep pointing at the right boundaries).
+    #[test]
+    fn removing_boundary_reindexes_boxes() {
+        let mut app = OctansApp::from_scene(SceneKind::Loops);
+        let fib = fib_loop(&app);
+        app.enter_composite(fib.0);
+        // Pure box-index math: a box holding boundary indices {0,2} and another holding {1}.
+        {
+            let level = app.edit_stack.last_mut().unwrap();
+            level.in_boxes = vec![
+                crate::navigate::IfaceBox {
+                    pos: egui::pos2(0.0, 0.0),
+                    ports: vec![0, 2],
+                },
+                crate::navigate::IfaceBox {
+                    pos: egui::pos2(0.0, 0.0),
+                    ports: vec![1],
+                },
+            ];
+        }
+        // remove boundary index 1: box2 empties (dropped), box1's `2` shifts to `1`
+        app.iface_boxes_after_remove(true, 1);
+        let level = app.edit_stack.last().unwrap();
+        assert_eq!(level.in_boxes.len(), 1, "emptied box was pruned");
+        assert_eq!(
+            level.in_boxes[0].ports,
+            vec![0, 1],
+            "index 2 shifted down to 1"
+        );
     }
 }
