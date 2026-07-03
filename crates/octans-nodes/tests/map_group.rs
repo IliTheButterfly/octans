@@ -93,3 +93,43 @@ fn map_over_group_fans_a_pipeline_per_frame() {
         "each frame ran the full detect pipeline independently"
     );
 }
+
+#[test]
+fn map_feeds_each_lane_its_element_index() {
+    use octans_core::*;
+    use octans_nodes::*;
+    use std::sync::Arc;
+
+    // body: out = loop_index + 0  (just surfaces the injected lane index)
+    let spec: BodySpec = serde_json::from_value(serde_json::json!({
+        "nodes": [
+            { "type": "octans.core.loop_index" },
+            { "type": "octans.math.math", "config": { "op": "add" } },
+        ],
+        "edges": [ { "from": 0, "from_port": "value", "to": 1, "to_port": "a" } ],
+        "inputs":  [ { "name": "x", "node": 1, "port": "b" } ],
+        "outputs": [ { "name": "y", "node": 1, "port": "value" } ],
+    }))
+    .unwrap();
+    let mut facs = NodeRegistry::new();
+    register_std_factories(&mut facs);
+    let mut reg = Registry::new();
+    register_primitives(&mut reg);
+    let tpl = GroupTemplate::from_spec("idx", spec, Arc::new(facs), &reg).unwrap();
+
+    let mut g = Graph::new(reg);
+    // feed a 3-element vector of zeros; output should be [0+0, 0+1, 0+2] = [0,1,2]
+    let src = g.add(VecConst {
+        items: vec![0.0f64; 3],
+    });
+    let m = g.add(Map::group(&tpl));
+    g.connect(src, "items", m, "x").unwrap();
+    let mut e = Mira::compile(&g).unwrap();
+    let t = e.run_tick(&g);
+    let out = t.output(m, "y").unwrap().as_vector().unwrap();
+    let vals: Vec<f64> = out
+        .iter()
+        .map(|v| *v.downcast_ref::<f64>().unwrap())
+        .collect();
+    assert_eq!(vals, vec![0.0, 1.0, 2.0], "each lane got its element index");
+}

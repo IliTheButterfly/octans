@@ -17,21 +17,24 @@ use std::collections::HashMap;
 
 pub struct Map {
     body: Body,
+    /// Body indices of `LoopIndex` nodes — fed each lane's element index (like `Loop` feeds the
+    /// iteration), so a mapped body can use its per-element position.
+    index_nodes: Vec<usize>,
 }
 
 impl Map {
     /// Map a single node over each element (its required inputs are zipped).
     pub fn new(inner: impl Node + 'static) -> Self {
-        Map {
-            body: Body::from_node(Box::new(inner)),
-        }
+        let body = Body::from_node(Box::new(inner));
+        let index_nodes = body.find_nodes(crate::control::LOOP_INDEX_TYPE);
+        Map { body, index_nodes }
     }
 
     /// Map a whole group/subgraph over each element (its boundary inputs are zipped).
     pub fn group(template: &GroupTemplate) -> Self {
-        Map {
-            body: Body::from_group(template),
-        }
+        let body = Body::from_group(template);
+        let index_nodes = body.find_nodes(crate::control::LOOP_INDEX_TYPE);
+        Map { body, index_nodes }
     }
 }
 
@@ -96,6 +99,10 @@ impl Node for Map {
                 let mut injected: HashMap<(usize, &'static str), Value> = HashMap::new();
                 for (k, b) in self.body.inputs.iter().enumerate() {
                     injected.insert((b.node, b.port), vecs[k][i].clone());
+                }
+                // Feed each LoopIndex the lane's element index (per-element position).
+                for &n in &self.index_nodes {
+                    injected.insert((n, "i"), Value::new(i as f64));
                 }
                 let store = self.body.run(ctx, lane, &injected);
                 self.body
