@@ -56,7 +56,7 @@ impl SceneKind {
     }
     pub fn build(self) -> Scene {
         match self {
-            SceneKind::Tracker => Scene::plain(tracker()),
+            SceneKind::Tracker => tracker(),
             SceneKind::Diagnostics => Scene::plain(diagnostics()),
             SceneKind::Robustness => Scene::plain(robustness()),
             SceneKind::Strategy => {
@@ -96,8 +96,12 @@ fn std_factories() -> std::sync::Arc<octans_core::NodeRegistry> {
     std::sync::Arc::new(f)
 }
 
-/// Multi-camera tracker: MovingPoint → 3×(CameraSim → detect group) → Gather → Triangulate.
-pub fn tracker() -> (Graph, Mira) {
+/// Multi-camera tracker, data-parallel: MovingPoint → N×CameraSim → Gather frames →
+/// Map(detect body over the lanes, one per camera) → Triangulate. The `Map` replaces the old
+/// hand-unrolled N copies of the detect pipeline — it scales to any camera count and fans the
+/// lanes over rayon.
+pub fn tracker() -> Scene {
+    use octans_core::{BodySpec, GroupTemplate, Map};
     let (w, h, f) = (256usize, 256usize, 400.0f64);
     let centers = [[-1.0, 0.0, 0.0], [1.0, 0.0, 0.0], [0.0, -1.0, 0.0]];
 
@@ -106,41 +110,67 @@ pub fn tracker() -> (Graph, Mira) {
     register_node_types(&mut reg);
     register_tracking_types(&mut reg);
     let mut g = Graph::new(reg);
+    let facs = std_factories();
 
     let pt = g.add(MovingPoint {
         start: [0.0, 0.0, 5.0],
         vel: [0.05, 0.0, 0.0],
     });
-    let detect = group("detect", move |gg| {
-        let t = gg.add(Threshold);
-        let c = gg.add(Centroid { w, h, f });
-        gg.connect(t, "mask", c, "mask");
-        gg.input("frame", t, "image");
-        gg.output("px", c, "px");
-    });
 
-    let mut px_outs = Vec::new();
-    for &center in &centers {
+    // The per-camera detect pipeline (threshold → centroid) as ONE reusable body...
+    let detect_spec: BodySpec = serde_json::from_value(serde_json::json!({
+        "nodes": [
+            { "type": "octans.std.threshold", "config": null },
+            { "type": "octans.track.centroid", "config": { "w": w, "h": h, "f": f } },
+        ],
+        "edges": [ { "from": 0, "from_port": "mask", "to": 1, "to_port": "mask" } ],
+        "inputs":  [ { "name": "frame", "node": 0, "port": "image" } ],
+        "outputs": [ { "name": "px", "node": 1, "port": "px" } ],
+    }))
+    .expect("detect body is valid");
+    let detect_tpl =
+        GroupTemplate::from_spec("detect", detect_spec.clone(), facs.clone(), g.registry())
+            .unwrap();
+
+    // ...gather every camera's frame into one Vector, then MAP the detect body over the lanes.
+    // This is the data-parallel fan-out (rayon per lane) — one node that scales to any camera
+    // count — instead of unrolling N flat copies of the pipeline. Add a 4th camera → the Map just
+    // runs a 4th lane, no graph surgery.
+    let gather = g.add(Gather::new::<Image>(centers.len()));
+    for (i, &center) in centers.iter().enumerate() {
         let sim = g.add(CameraSim { center, w, h, f });
         g.connect(pt, "point", sim, "point").unwrap();
-        let d = g.add_group(&detect).unwrap();
-        let (fnode, fport) = d.input("frame");
-        g.connect(sim, "frame", fnode, fport).unwrap();
-        px_outs.push(d.output("px"));
+        g.connect(sim, "frame", gather, &format!("in{i}")).unwrap();
     }
-    let gather = g.add(Gather::new::<Px>(3));
-    for (i, (onode, oport)) in px_outs.iter().enumerate() {
-        g.connect(*onode, oport, gather, &format!("in{i}")).unwrap();
-    }
+    let map = g.add(Map::group(&detect_tpl));
+    g.connect(gather, "items", map, "frame").unwrap();
+
     let projs = g.add(VecConst {
         items: centers.iter().map(|&c| Proj::camera(c)).collect::<Vec<_>>(),
     });
     let tri = g.add(Triangulate);
     g.connect(projs, "items", tri, "proj").unwrap();
-    g.connect(gather, "items", tri, "px").unwrap();
+    g.connect(map, "px", tri, "px").unwrap();
 
     let engine = Mira::compile(&g).expect("tracker scene compiles");
-    (g, engine)
+    let mut composites = std::collections::HashMap::new();
+    composites.insert(
+        map.0,
+        crate::CompositeInfo {
+            kind: "map".into(),
+            branches: vec!["detect".into()],
+            count: 0,
+            labels: Vec::new(),
+        },
+    );
+    Scene {
+        graph: g,
+        engine,
+        strategies: Vec::new(),
+        templates: vec![("detect".into(), detect_spec)],
+        composites,
+        frames: Vec::new(),
+    }
 }
 
 /// Diagnostics demo: camera → threshold → blob-count → Probe → Log + LogFmt (exercises the log).
@@ -573,6 +603,35 @@ mod tests {
                 assert!(tick.ok(), "{} faulted: {:?}", kind.label(), tick.faults);
             }
         }
+    }
+
+    /// The Map-based tracker fans `detect` over the camera frames and still recovers the tracked
+    /// 3D point (near the MovingPoint's start `[0,0,5]`) via triangulation.
+    #[test]
+    fn tracker_map_recovers_the_point() {
+        let mut s = SceneKind::Tracker.build();
+        // one Map node backs the per-camera detect body
+        assert_eq!(s.composites.len(), 1);
+        assert!(s.composites.values().all(|c| c.kind == "map"));
+        let tri = s
+            .graph
+            .nodes()
+            .find(|(_, n)| n.node_type() == "octans.track.triangulate")
+            .map(|(id, _)| id)
+            .expect("triangulate node");
+        let t = s.engine.run_tick(&s.graph);
+        assert!(t.ok(), "tracker ticked without fault");
+        let p = t
+            .output(tri, "point")
+            .and_then(|v| v.downcast_ref::<octans_nodes::Pt3>())
+            .expect("triangulated point");
+        // camera geometry recovers roughly the start point (z≈5, x/y≈0) on tick 1
+        assert!((p.0[2] - 5.0).abs() < 0.5, "z recovered ~5: {:?}", p.0);
+        assert!(
+            p.0[0].abs() < 0.5 && p.0[1].abs() < 0.5,
+            "x,y ~0: {:?}",
+            p.0
+        );
     }
 
     #[test]
