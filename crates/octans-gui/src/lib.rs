@@ -835,7 +835,10 @@ impl OctansApp {
             if self.containers.contains_key(&id) {
                 continue; // containers own their size
             }
-            if self.node_collapsed.contains(&id) {
+            if vn.label == "octans.core.reroute" {
+                // Reroutes render as a small Blender-style dot, not a full box.
+                sizes.insert(id, (26.0, 26.0));
+            } else if self.node_collapsed.contains(&id) {
                 sizes.insert(id, (layout::NODE_W, layout::TITLE_H + 6.0));
             } else if self.previewed.contains(&id) {
                 let base = layout::node_height(vn);

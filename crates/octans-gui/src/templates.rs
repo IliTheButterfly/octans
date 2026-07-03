@@ -337,24 +337,17 @@ impl OctansApp {
             .map(|p| (p.name.to_string(), p.ty.id.to_string()))
             .collect();
 
-        // Node 0..ins.len() = input reroutes; then one output reroute per output boundary.
+        // Node 0..ins.len() = input reroute dots (the zone's Group-Input sockets); then one output
+        // reroute dot per output boundary (the Group-Output sockets). The middle is left EMPTY —
+        // no auto-passthrough — so you have full control: enter the case and wire the dots up. An
+        // unwired output dot just carries its type's default until you connect something.
         let mut nodes: Vec<serde_json::Value> = Vec::new();
         for (_, tid) in ins.iter().chain(outs.iter()) {
             nodes.push(serde_json::json!({
                 "type": "octans.core.reroute", "config": { "elem": tid }
             }));
         }
-        // Passthrough-wire each output from the first unused input of the same type.
-        let mut used = vec![false; ins.len()];
-        let mut edges: Vec<serde_json::Value> = Vec::new();
-        for (oi, (_, otid)) in outs.iter().enumerate() {
-            if let Some(ii) = (0..ins.len()).find(|&k| !used[k] && ins[k].1 == *otid) {
-                used[ii] = true;
-                edges.push(serde_json::json!({
-                    "from": ii, "from_port": "out", "to": ins.len() + oi, "to_port": "in"
-                }));
-            }
-        }
+        let edges: Vec<serde_json::Value> = Vec::new();
         let inputs: Vec<serde_json::Value> = ins
             .iter()
             .enumerate()

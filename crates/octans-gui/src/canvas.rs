@@ -208,6 +208,18 @@ impl OctansApp {
                 continue;
             }
             let r = self.layout.rects[vn.id.0];
+            // A reroute is a single dot: both its `in` and `out` pins sit at the dot centre so
+            // wires curve straight through it (Blender's reroute).
+            if vn.label == "octans.core.reroute" {
+                let c = cam.to_screen(r.center(), origin);
+                if let Some(p) = vn.inputs.first() {
+                    in_pin.insert((vn.id.0, p.name.clone()), c);
+                }
+                if let Some(p) = vn.outputs.first() {
+                    out_pin.insert((vn.id.0, p.name.clone()), c);
+                }
+                continue;
+            }
             // Collapsed plain nodes converge all sockets to the header edges (Blender's H).
             let collapsed = self.node_collapsed.contains(&vn.id.0);
             let mid = r.top() + TITLE_H * 0.5;
@@ -385,6 +397,43 @@ impl OctansApp {
             }
             let wr = self.layout.rects[vn.id.0];
             let r = cam.to_screen_rect(wr, origin);
+
+            // Reroute: a small Blender-style dot (colored by its type) with the wire passing
+            // through its centre — no box, title, or labels. Still selectable/draggable.
+            if vn.label == "octans.core.reroute" {
+                let c = r.center();
+                let col = vn
+                    .outputs
+                    .first()
+                    .map(|p| value_color(p.ty_id))
+                    .unwrap_or(Color32::from_gray(170));
+                let rad = (5.0 * zoom).max(3.0);
+                if self.selected == Some(vn.id) || self.sel_set.contains(&vn.id.0) {
+                    painter.circle_stroke(c, rad + 2.5, Stroke::new(2.0, crate::theme::ACCENT));
+                }
+                painter.circle_filled(c, rad, col);
+                painter.circle_stroke(c, rad, Stroke::new(1.0, Color32::from_gray(25)));
+                let resp = ui.interact(
+                    r,
+                    egui::Id::new(("node", vn.id.0)),
+                    egui::Sense::click_and_drag(),
+                );
+                if resp.drag_started() {
+                    drag_started = Some(vn.id);
+                }
+                if resp.dragged() {
+                    drag = Some((vn.id, resp.drag_delta()));
+                }
+                if resp.drag_stopped() {
+                    drag_stopped = Some(vn.id);
+                }
+                if resp.clicked() {
+                    clicked = Some(vn.id);
+                }
+                resp.on_hover_text("reroute — drag a wire through to keep the graph tidy");
+                continue;
+            }
+
             let muted = self.graph.is_muted(vn.id);
             let radius = CornerRadius::same(6);
             // Soft drop shadow (Blender nodes float above the grid).
