@@ -836,8 +836,9 @@ impl OctansApp {
                 continue; // containers own their size
             }
             if vn.label == "octans.core.reroute" {
-                // Reroutes render as a small Blender-style dot, not a full box.
-                sizes.insert(id, (26.0, 26.0));
+                // Reroutes render as a small Blender-style dot. Wide enough that the pins land at
+                // the left/right edges and the centre stays free to grab-and-move the node.
+                sizes.insert(id, (40.0, 18.0));
             } else if self.node_collapsed.contains(&id) {
                 sizes.insert(id, (layout::NODE_W, layout::TITLE_H + 6.0));
             } else {

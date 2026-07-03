@@ -208,15 +208,22 @@ impl OctansApp {
                 continue;
             }
             let r = self.layout.rects[vn.id.0];
-            // A reroute is a single dot: both its `in` and `out` pins sit at the dot centre so
-            // wires curve straight through it (Blender's reroute).
+            // A reroute is a small dot: its `in` pin sits on the left edge and `out` on the right,
+            // leaving the CENTRE free to grab-and-move the node (dragging a pin makes a wire,
+            // dragging the body moves it — Blender's reroute).
             if vn.label == "octans.core.reroute" {
-                let c = cam.to_screen(r.center(), origin);
+                let y = r.center().y;
                 if let Some(p) = vn.inputs.first() {
-                    in_pin.insert((vn.id.0, p.name.clone()), c);
+                    in_pin.insert(
+                        (vn.id.0, p.name.clone()),
+                        cam.to_screen(pos2(r.left(), y), origin),
+                    );
                 }
                 if let Some(p) = vn.outputs.first() {
-                    out_pin.insert((vn.id.0, p.name.clone()), c);
+                    out_pin.insert(
+                        (vn.id.0, p.name.clone()),
+                        cam.to_screen(pos2(r.right(), y), origin),
+                    );
                 }
                 continue;
             }
@@ -411,6 +418,11 @@ impl OctansApp {
                     .map(|p| value_color(p.ty_id))
                     .unwrap_or(Color32::from_gray(170));
                 let rad = (5.0 * zoom).max(3.0);
+                // Stubs linking the left/right edge pins through the dot, so the wire reads as
+                // passing straight through (the pins live at the edges to keep the centre grabbable).
+                let (lft, rgt) = (pos2(r.left(), c.y), pos2(r.right(), c.y));
+                painter.line_segment([lft, c], Stroke::new(1.5, col));
+                painter.line_segment([c, rgt], Stroke::new(1.5, col));
                 if self.selected == Some(vn.id) || self.sel_set.contains(&vn.id.0) {
                     painter.circle_stroke(c, rad + 2.5, Stroke::new(2.0, crate::theme::ACCENT));
                 }
