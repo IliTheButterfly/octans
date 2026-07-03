@@ -16,28 +16,27 @@ use octans_core::{
 };
 use std::collections::{HashMap, HashSet};
 
-/// A movable interface box (Blender's Group Input / Group Output node): a labeled box at a world
-/// position holding a subset of the boundary ports (by index into the level's inputs/outputs).
-/// One box = all ports stacked; split ports into more boxes to scatter them near their use.
-pub(crate) struct IfaceBox {
-    pub(crate) pos: egui::Pos2,
-    pub(crate) ports: Vec<usize>,
-}
+/// Types offered in the Group I/O "add port" dropdown: `(label, type-id)`.
+pub(crate) const GROUP_IO_TYPES: &[(&str, &str)] = &[
+    ("float", "octans.f64"),
+    ("int", "octans.u32"),
+    ("byte", "octans.u8"),
+    ("bool", "octans.bool"),
+    ("image", "octans.std.image"),
+    ("pixel", "octans.track.px"),
+    ("point3", "octans.track.pt3"),
+    ("proj", "octans.track.proj"),
+];
 
 /// One saved editing level (the parent document while you edit a child body).
 pub(crate) struct EditLevel {
     /// The template this level's child body writes back into.
     pub(crate) template_name: String,
-    /// The child template's boundary contract (editable via the interface panel while inside).
-    pub(crate) orig_inputs: Vec<BoundarySpec>,
-    pub(crate) orig_outputs: Vec<BoundarySpec>,
-    /// The parent composite node id we descended from (its ports = these boundaries).
+    /// The parent composite node id we descended from (its ports = the body's Group I/O ports).
     pub(crate) composite_id: usize,
-    /// Boundary renames made inside this body, to migrate the parent composite's wires on exit.
+    /// Boundary renames made inside this body (a Group I/O port renamed), to migrate the parent
+    /// composite's wires on exit.
     pub(crate) renames: Vec<(bool, String, String)>,
-    /// Movable Group-Input / Group-Output boxes (lazily initialized to one box each).
-    pub(crate) in_boxes: Vec<IfaceBox>,
-    pub(crate) out_boxes: Vec<IfaceBox>,
     /// A human label for the breadcrumb (the composite kind + template name).
     pub(crate) crumb: String,
 
@@ -118,12 +117,8 @@ impl OctansApp {
         // Swap the parent document out into a saved level; install the child document.
         let level = EditLevel {
             template_name: name,
-            orig_inputs: spec.inputs.clone(),
-            orig_outputs: spec.outputs.clone(),
             composite_id: id,
             renames: Vec::new(),
-            in_boxes: Vec::new(),
-            out_boxes: Vec::new(),
             crumb,
             graph: std::mem::replace(&mut self.graph, child),
             engine: self.engine.take(),
@@ -160,10 +155,11 @@ impl OctansApp {
         self.fit_view();
     }
 
-    /// Capture the current (child) graph back into a `BodySpec`, re-indexing around tombstones
-    /// and preserving the template's original boundary contract (dropping boundaries whose node
-    /// was deleted).
-    fn graph_to_body(&self, orig_in: &[BoundarySpec], orig_out: &[BoundarySpec]) -> BodySpec {
+    /// Capture the current (child) graph back into a `BodySpec`, re-indexing around tombstones.
+    /// The boundary contract is DERIVED from the body's Group Input / Group Output nodes (their
+    /// ports ARE the interface), so adding/removing/renaming their ports propagates on exit.
+    fn graph_to_body(&self) -> BodySpec {
+        use octans_core::{GROUP_INPUT_TYPE, GROUP_OUTPUT_TYPE};
         let mut remap: HashMap<usize, usize> = HashMap::new();
         let mut nodes: Vec<NodeSpec> = Vec::new();
         for (id, node) in self.graph.nodes() {
@@ -203,22 +199,31 @@ impl OctansApp {
                 }
             }
         }
-        let keep = |bs: &[BoundarySpec]| -> Vec<BoundarySpec> {
-            bs.iter()
-                .filter_map(|b| {
-                    remap.get(&b.node).map(|&l| BoundarySpec {
-                        name: b.name.clone(),
-                        node: l,
-                        port: b.port.clone(),
-                    })
-                })
-                .collect()
-        };
+        // Derive the boundary contract from the Group Input / Group Output nodes' ports.
+        let mut inputs: Vec<BoundarySpec> = Vec::new();
+        let mut outputs: Vec<BoundarySpec> = Vec::new();
+        for (id, node) in self.graph.nodes() {
+            let Some(&local) = remap.get(&id.0) else {
+                continue;
+            };
+            let target = match node.node_type() {
+                GROUP_INPUT_TYPE => &mut inputs,
+                GROUP_OUTPUT_TYPE => &mut outputs,
+                _ => continue,
+            };
+            for p in node.outputs() {
+                target.push(BoundarySpec {
+                    name: p.name.to_string(),
+                    node: local,
+                    port: p.name.to_string(),
+                });
+            }
+        }
         BodySpec {
             nodes,
             edges,
-            inputs: keep(orig_in),
-            outputs: keep(orig_out),
+            inputs,
+            outputs,
             defaults,
         }
     }
@@ -229,7 +234,7 @@ impl OctansApp {
         let Some(level) = self.edit_stack.pop() else {
             return;
         };
-        let spec = self.graph_to_body(&level.orig_inputs, &level.orig_outputs);
+        let spec = self.graph_to_body();
         let name = level.template_name.clone();
 
         // Restore the parent document.
@@ -280,86 +285,6 @@ impl OctansApp {
         self.rebuild_after_edit();
     }
 
-    /// Split a boundary port into its own new interface box, offset from the body (Blender's
-    /// "duplicate the Group Input" — scatter a socket near where it's used).
-    pub(crate) fn split_iface_port(&mut self, is_input: bool, port_idx: usize) {
-        let Some(level) = self.edit_stack.last_mut() else {
-            return;
-        };
-        let count = if is_input {
-            level.orig_inputs.len()
-        } else {
-            level.orig_outputs.len()
-        };
-        let boxes = if is_input {
-            &mut level.in_boxes
-        } else {
-            &mut level.out_boxes
-        };
-        // Preserve the invariant "every boundary index lives in exactly one box": if boxes were
-        // never initialized (e.g. just restacked), seed one stacked box holding all ports first.
-        if boxes.is_empty() {
-            boxes.push(IfaceBox {
-                pos: egui::pos2(0.0, 0.0),
-                ports: (0..count).collect(),
-            });
-        }
-        // remove it from whatever box holds it
-        let mut pos = egui::pos2(0.0, 0.0);
-        for bx in boxes.iter_mut() {
-            if let Some(k) = bx.ports.iter().position(|&p| p == port_idx) {
-                bx.ports.remove(k);
-                pos = bx.pos + egui::vec2(0.0, 70.0);
-            }
-        }
-        boxes.retain(|bx| !bx.ports.is_empty());
-        boxes.push(IfaceBox {
-            pos,
-            ports: vec![port_idx],
-        });
-    }
-
-    /// Reset the interface layout to a single in-box + out-box (re-stack).
-    pub(crate) fn restack_iface(&mut self) {
-        if let Some(level) = self.edit_stack.last_mut() {
-            level.in_boxes.clear();
-            level.out_boxes.clear();
-        }
-    }
-
-    /// Keep interface-box port indices valid after a boundary is added/removed.
-    fn iface_boxes_after_add(&mut self, is_input: bool, new_idx: usize) {
-        if let Some(level) = self.edit_stack.last_mut() {
-            let boxes = if is_input {
-                &mut level.in_boxes
-            } else {
-                &mut level.out_boxes
-            };
-            if let Some(first) = boxes.first_mut() {
-                first.ports.push(new_idx);
-            }
-        }
-    }
-
-    fn iface_boxes_after_remove(&mut self, is_input: bool, removed: usize) {
-        if let Some(level) = self.edit_stack.last_mut() {
-            let boxes = if is_input {
-                &mut level.in_boxes
-            } else {
-                &mut level.out_boxes
-            };
-            for bx in boxes.iter_mut() {
-                bx.ports.retain(|&p| p != removed);
-                for p in bx.ports.iter_mut() {
-                    if *p > removed {
-                        *p -= 1;
-                    }
-                }
-            }
-            boxes.retain(|bx| !bx.ports.is_empty());
-        }
-    }
-
     /// Pop back to a given stack depth (breadcrumb click). `depth` is the number of levels that
     /// should remain on the stack afterward.
     pub(crate) fn pop_to(&mut self, depth: usize) {
@@ -391,222 +316,203 @@ impl OctansApp {
         self.tune_results.clear();
     }
 
-    /// The interface editor for the body you're currently inside (Blender's Group Input/Output):
-    /// rename / remove / add the loop or branch's boundary in & out ports. Edits the top edit
-    /// level's boundary contract; renames are migrated onto the parent composite's wires on exit.
-    pub(crate) fn body_interface_editor(&mut self, ui: &mut egui::Ui) {
-        let Some(level) = self.edit_stack.last() else {
+    /// A Group I/O node's ports as `(name, type-id)`.
+    fn group_io_ports(&self, node_id: usize) -> Vec<(String, String)> {
+        self.graph
+            .node(NodeId(node_id))
+            .map(|n| {
+                n.outputs()
+                    .iter()
+                    .map(|p| (p.name.to_string(), p.ty.id.to_string()))
+                    .collect()
+            })
+            .unwrap_or_default()
+    }
+
+    /// Rebuild a Group I/O node with a new port set, refresh the view/layout, recompile. (Not a
+    /// discrete undo step — the whole body edit is captured as one TemplateEdit on exit.)
+    fn set_group_io_ports(&mut self, node_id: usize, ports: &[(String, String)]) {
+        let Some(node) = self.graph.node(NodeId(node_id)) else {
             return;
         };
-        ui.heading("⇥ interface");
-        ui.small(format!(
-            "the in/out ports of `{}` — what flows into and out of this zone",
-            level.template_name
-        ));
-        ui.small("⧉ splits a port into its own movable box · drag boxes on the canvas");
-        ui.separator();
+        let type_id = node.node_type().to_string();
+        let cfg = serde_json::json!({
+            "ports": ports.iter()
+                .map(|(n, e)| serde_json::json!({ "name": n, "elem": e }))
+                .collect::<Vec<_>>()
+        });
+        if let Some(nn) = self.node_registry.build(&type_id, &cfg) {
+            self.graph.replace_node(NodeId(node_id), nn);
+            self.view = crate::model::ViewGraph::from_graph(&self.graph);
+            self.relayout();
+            self.recompile();
+        }
+    }
 
-        // Inner ports available to expose as new boundaries (unconnected, not already a boundary).
-        let mut avail_in: Vec<(usize, String)> = Vec::new();
-        let mut avail_out: Vec<(usize, String)> = Vec::new();
+    /// Add a port to a Group I/O node (a new zone input/output). No-op on empty / duplicate name.
+    pub(crate) fn add_group_port(&mut self, node_id: usize, name: &str, type_id: &str) {
+        let name = name.trim();
+        let mut ports = self.group_io_ports(node_id);
+        if name.is_empty() || ports.iter().any(|(n, _)| n == name) {
+            return;
+        }
+        ports.push((name.to_string(), type_id.to_string()));
+        self.set_group_io_ports(node_id, &ports);
+    }
+
+    /// Remove a port from a Group I/O node, pruning any wires that referenced it.
+    pub(crate) fn remove_group_port(&mut self, node_id: usize, name: &str) {
+        let mut ports = self.group_io_ports(node_id);
+        ports.retain(|(n, _)| n != name);
+        self.set_group_io_ports(node_id, &ports);
+        let _ = self.graph.prune_orphan_edges(NodeId(node_id));
+        self.recompile();
+    }
+
+    /// Rename a Group I/O port: rebuild the node with the new name, move any wires on its exposed
+    /// side onto the new port, and record the rename so the parent composite's wires migrate on
+    /// exit. No-op on empty / duplicate name.
+    pub(crate) fn rename_group_port(&mut self, node_id: usize, old: &str, new: &str) {
+        use octans_core::GROUP_INPUT_TYPE;
+        let new = new.trim();
+        let mut ports = self.group_io_ports(node_id);
+        if new.is_empty()
+            || !ports.iter().any(|(n, _)| n == old)
+            || ports.iter().any(|(n, _)| n == new)
         {
-            let level = self.edit_stack.last().unwrap();
-            for (id, node) in self.graph.nodes() {
-                if node.node_type() == TOMBSTONE_TYPE {
-                    continue;
-                }
-                for p in node.inputs() {
-                    let exposed = level
-                        .orig_inputs
-                        .iter()
-                        .any(|b| b.node == id.0 && b.port == p.name);
-                    let fed = self
-                        .graph
-                        .edges()
-                        .any(|e| e.to == id && e.to_port == p.name);
-                    if !exposed && !fed {
-                        avail_in.push((id.0, p.name.to_string()));
-                    }
-                }
-                for p in node.outputs() {
-                    let exposed = level
-                        .orig_outputs
-                        .iter()
-                        .any(|b| b.node == id.0 && b.port == p.name);
-                    if !exposed {
-                        avail_out.push((id.0, p.name.to_string()));
-                    }
-                }
-            }
+            return;
         }
-
-        enum IfaceEdit {
-            Rename(bool, usize, String),
-            Remove(bool, usize),
-            Add(bool, usize, String),
-            Split(bool, usize),
-            Restack,
-        }
-        let mut edit: Option<IfaceEdit> = None;
-        let level = self.edit_stack.last().unwrap();
-
-        ui.label(egui::RichText::new("inputs").small().strong());
-        for (i, b) in level.orig_inputs.iter().enumerate() {
-            ui.horizontal(|ui| {
-                ui.small("⇥");
-                let mut nm = b.name.clone();
-                if ui
-                    .add(egui::TextEdit::singleline(&mut nm).desired_width(120.0))
-                    .changed()
-                    && !nm.trim().is_empty()
-                    && nm != b.name
-                {
-                    edit = Some(IfaceEdit::Rename(true, i, nm));
-                }
-                ui.weak(format!("#{}·{}", b.node, b.port));
-                if ui
-                    .small_button("⧉")
-                    .on_hover_text("move to its own box")
-                    .clicked()
-                {
-                    edit = Some(IfaceEdit::Split(true, i));
-                }
-                if level.orig_inputs.len() > 1 && ui.small_button("✕").clicked() {
-                    edit = Some(IfaceEdit::Remove(true, i));
-                }
-            });
-        }
-        if !avail_in.is_empty() {
-            ui.menu_button("➕ input", |ui| {
-                for (node, port) in &avail_in {
-                    if ui.button(format!("#{node} · {port}")).clicked() {
-                        edit = Some(IfaceEdit::Add(true, *node, port.clone()));
-                        ui.close_menu();
-                    }
-                }
-            });
-        }
-
-        ui.label(egui::RichText::new("outputs").small().strong());
-        for (i, b) in level.orig_outputs.iter().enumerate() {
-            ui.horizontal(|ui| {
-                ui.small("⇥");
-                let mut nm = b.name.clone();
-                if ui
-                    .add(egui::TextEdit::singleline(&mut nm).desired_width(120.0))
-                    .changed()
-                    && !nm.trim().is_empty()
-                    && nm != b.name
-                {
-                    edit = Some(IfaceEdit::Rename(false, i, nm));
-                }
-                ui.weak(format!("#{}·{}", b.node, b.port));
-                if ui
-                    .small_button("⧉")
-                    .on_hover_text("move to its own box")
-                    .clicked()
-                {
-                    edit = Some(IfaceEdit::Split(false, i));
-                }
-                if level.orig_outputs.len() > 1 && ui.small_button("✕").clicked() {
-                    edit = Some(IfaceEdit::Remove(false, i));
-                }
-            });
-        }
-        if !avail_out.is_empty() {
-            ui.menu_button("➕ output", |ui| {
-                for (node, port) in &avail_out {
-                    if ui.button(format!("#{node} · {port}")).clicked() {
-                        edit = Some(IfaceEdit::Add(false, *node, port.clone()));
-                        ui.close_menu();
-                    }
-                }
-            });
-        }
-
-        ui.separator();
-        if ui
-            .button("⤢ restack boxes")
-            .on_hover_text("collapse the interface back to one input box + one output box")
-            .clicked()
-        {
-            edit = Some(IfaceEdit::Restack);
-        }
-
-        // Apply to the level's boundary contract (written to the template + migrated on exit).
-        // Boundary add/remove shifts port indices, so the interface boxes must be re-indexed
-        // afterward (done outside the `level` borrow via the post-action).
-        enum Post {
-            Added(bool, usize),
-            Removed(bool, usize),
-            Split(bool, usize),
-            Restack,
-        }
-        let mut post: Option<Post> = None;
-        if let Some(e) = edit {
-            // Split/Restack don't touch the boundary contract — defer to the post section.
-            if let IfaceEdit::Split(is_in, i) = e {
-                post = Some(Post::Split(is_in, i));
-            } else if let IfaceEdit::Restack = e {
-                post = Some(Post::Restack);
+        let is_in =
+            self.graph.node(NodeId(node_id)).map(|n| n.node_type()) == Some(GROUP_INPUT_TYPE);
+        // Wires on the exposed side that must follow the rename.
+        let rewire: Vec<(usize, String)> = if is_in {
+            self.graph
+                .edges()
+                .filter(|e| e.from.0 == node_id && e.from_port == old)
+                .map(|e| (e.to.0, e.to_port.to_string()))
+                .collect()
+        } else {
+            self.graph
+                .edges()
+                .filter(|e| e.to.0 == node_id && e.to_port == old)
+                .map(|e| (e.from.0, e.from_port.to_string()))
+                .collect()
+        };
+        for (other, oport) in &rewire {
+            if is_in {
+                self.graph
+                    .remove_edge(NodeId(node_id), old, NodeId(*other), oport);
             } else {
-                let level = self.edit_stack.last_mut().unwrap();
-                match e {
-                    IfaceEdit::Rename(is_in, i, new) => {
-                        let list = if is_in {
-                            &mut level.orig_inputs
-                        } else {
-                            &mut level.orig_outputs
-                        };
-                        if list.iter().all(|b| b.name != new) {
-                            let old = std::mem::replace(&mut list[i].name, new.clone());
-                            level.renames.push((is_in, old, new));
-                        }
-                    }
-                    IfaceEdit::Remove(is_in, i) => {
-                        let list = if is_in {
-                            &mut level.orig_inputs
-                        } else {
-                            &mut level.orig_outputs
-                        };
-                        list.remove(i);
-                        post = Some(Post::Removed(is_in, i));
-                    }
-                    IfaceEdit::Add(is_in, node, port) => {
-                        let base = port.clone();
-                        let name = {
-                            let taken = |n: &str| {
-                                level.orig_inputs.iter().any(|b| b.name == n)
-                                    || level.orig_outputs.iter().any(|b| b.name == n)
-                            };
-                            if taken(&base) {
-                                (2..)
-                                    .map(|k| format!("{base}_{k}"))
-                                    .find(|n| !taken(n))
-                                    .unwrap()
-                            } else {
-                                base
-                            }
-                        };
-                        let bs = BoundarySpec { name, node, port };
-                        let idx = if is_in {
-                            level.orig_inputs.push(bs);
-                            level.orig_inputs.len() - 1
-                        } else {
-                            level.orig_outputs.push(bs);
-                            level.orig_outputs.len() - 1
-                        };
-                        post = Some(Post::Added(is_in, idx));
-                    }
-                    IfaceEdit::Split(..) | IfaceEdit::Restack => unreachable!(),
-                }
+                self.graph
+                    .remove_edge(NodeId(*other), oport, NodeId(node_id), old);
             }
         }
-        match post {
-            Some(Post::Added(is_in, idx)) => self.iface_boxes_after_add(is_in, idx),
-            Some(Post::Removed(is_in, idx)) => self.iface_boxes_after_remove(is_in, idx),
-            Some(Post::Split(is_in, i)) => self.split_iface_port(is_in, i),
-            Some(Post::Restack) => self.restack_iface(),
+        for (n, _) in ports.iter_mut() {
+            if n == old {
+                *n = new.to_string();
+            }
+        }
+        self.set_group_io_ports(node_id, &ports);
+        for (other, oport) in &rewire {
+            let _ = if is_in {
+                self.graph
+                    .connect(NodeId(node_id), new, NodeId(*other), oport)
+            } else {
+                self.graph
+                    .connect(NodeId(*other), oport, NodeId(node_id), new)
+            };
+        }
+        if let Some(level) = self.edit_stack.last_mut() {
+            level
+                .renames
+                .push((is_in, old.to_string(), new.to_string()));
+        }
+        self.recompile();
+    }
+
+    /// The port editor shown when a Group Input / Output node is selected inside a body: rename /
+    /// remove existing ports, and add a new one with a type picked from a dropdown. Rows lay the
+    /// name field out to fill the panel (buttons pinned right) so it can't be squeezed off-screen.
+    pub(crate) fn group_io_port_editor(&mut self, ui: &mut egui::Ui, node_id: usize) {
+        use octans_core::{GROUP_INPUT_TYPE, GROUP_OUTPUT_TYPE};
+        let Some(kind) = self.graph.node(NodeId(node_id)).map(|n| n.node_type()) else {
+            return;
+        };
+        let is_in = match kind {
+            GROUP_INPUT_TYPE => true,
+            GROUP_OUTPUT_TYPE => false,
+            _ => return,
+        };
+        ui.heading(if is_in {
+            "⇥ Group Input"
+        } else {
+            "Group Output ⇥"
+        });
+        ui.small("this zone's interface — rename / remove ports, or add one below, then wire them");
+        let ports = self.group_io_ports(node_id);
+        enum Op {
+            Rename(String, String),
+            Remove(String),
+            Add(String, String),
+        }
+        let mut op: Option<Op> = None;
+        for (name, tyid) in &ports {
+            ui.horizontal(|ui| {
+                // Buttons pinned to the right; the name field fills the remaining width.
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    if ui.small_button("✕").on_hover_text("remove port").clicked() {
+                        op = Some(Op::Remove(name.clone()));
+                    }
+                    ui.weak(tyid.rsplit('.').next().unwrap_or(tyid));
+                    let mut nm = name.clone();
+                    if ui
+                        .add(
+                            egui::TextEdit::singleline(&mut nm)
+                                .desired_width(ui.available_width().max(60.0)),
+                        )
+                        .changed()
+                        && nm.trim() != name
+                    {
+                        op = Some(Op::Rename(name.clone(), nm));
+                    }
+                });
+            });
+        }
+        ui.separator();
+        ui.horizontal(|ui| {
+            ui.label("＋");
+            egui::ComboBox::from_id_salt(("gio-type", node_id))
+                .selected_text(
+                    self.new_port_type
+                        .rsplit('.')
+                        .next()
+                        .unwrap_or(&self.new_port_type)
+                        .to_string(),
+                )
+                .show_ui(ui, |ui| {
+                    for (label, tid) in GROUP_IO_TYPES {
+                        ui.selectable_value(&mut self.new_port_type, tid.to_string(), *label);
+                    }
+                });
+            let add = ui.small_button("add").clicked();
+            let nm = self.new_port_name.clone();
+            let resp = ui.add(
+                egui::TextEdit::singleline(&mut self.new_port_name)
+                    .hint_text("new port name")
+                    .desired_width(ui.available_width().max(60.0)),
+            );
+            let enter = resp.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
+            if (add || enter) && !nm.trim().is_empty() {
+                op = Some(Op::Add(nm.trim().to_string(), self.new_port_type.clone()));
+            }
+        });
+        match op {
+            Some(Op::Rename(old, new)) => self.rename_group_port(node_id, &old, &new),
+            Some(Op::Remove(name)) => self.remove_group_port(node_id, &name),
+            Some(Op::Add(name, ty)) => {
+                self.add_group_port(node_id, &name, &ty);
+                self.new_port_name.clear();
+            }
             None => {}
         }
     }
@@ -616,7 +522,38 @@ impl OctansApp {
         if self.edit_stack.is_empty() {
             return;
         }
+        // If we're inside a multi-case switch/strategy body, offer case tabs right in the
+        // breadcrumb so you can hop between cases without popping out and re-entering by hand.
+        let case_tabs: Option<(usize, Vec<String>, usize)> = self.edit_stack.last().and_then(|l| {
+            let info = l.composite_branches.get(&l.composite_id)?;
+            if !matches!(
+                info.kind.as_str(),
+                "branch_switch" | "bool_switch" | "strategy"
+            ) || info.branches.len() <= 1
+            {
+                return None;
+            }
+            let current = info
+                .branches
+                .iter()
+                .position(|b| *b == l.template_name)
+                .unwrap_or(0);
+            let labels = (0..info.branches.len())
+                .map(|i| {
+                    let name = info.label_for(i);
+                    match crate::canvas::branch_select_label(&info.kind, i, info.branches.len()) {
+                        Some(sel) if name.is_empty() => sel,
+                        Some(sel) => format!("{sel}: {name}"),
+                        None if name.is_empty() => format!("case {i}"),
+                        None => name.to_string(),
+                    }
+                })
+                .collect();
+            Some((l.composite_id, labels, current))
+        });
+
         let mut jump: Option<usize> = None;
+        let mut switch_case: Option<(usize, usize)> = None;
         ui.horizontal(|ui| {
             ui.spacing_mut().item_spacing.x = 4.0;
             if ui
@@ -634,11 +571,26 @@ impl OctansApp {
                     jump = Some(i + 1);
                 }
             }
+            // Case tabs for the switch body we're inside (edit a sibling case in one click).
+            if let Some((cid, labels, current)) = &case_tabs {
+                ui.separator();
+                ui.weak("case:");
+                for (i, label) in labels.iter().enumerate() {
+                    if ui.selectable_label(i == *current, label).clicked() && i != *current {
+                        switch_case = Some((*cid, i));
+                    }
+                }
+            }
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 ui.weak("editing a group body — Tab or click a crumb to exit");
             });
         });
-        if let Some(depth) = jump {
+        if let Some((cid, i)) = switch_case {
+            // Write back the current case, then re-enter the chosen sibling case at the same depth.
+            self.pop_level();
+            self.branch_tab_of.insert(cid, i);
+            self.enter_composite(cid);
+        } else if let Some(depth) = jump {
             self.pop_to(depth);
         }
     }
@@ -730,7 +682,6 @@ mod tests {
 mod iface_tests {
     use crate::scene::SceneKind;
     use crate::OctansApp;
-    use eframe::egui;
     use octans_core::NodeId;
 
     fn fib_loop(app: &OctansApp) -> NodeId {
@@ -781,17 +732,14 @@ mod iface_tests {
         assert!(app.try_connect(src, "value", fib, "a"));
 
         app.enter_composite(fib.0);
-        // rename boundary input "a" → "seed" via the level
-        {
-            let level = app.edit_stack.last_mut().unwrap();
-            let i = level
-                .orig_inputs
-                .iter()
-                .position(|b| b.name == "a")
-                .unwrap();
-            let old = std::mem::replace(&mut level.orig_inputs[i].name, "seed".into());
-            level.renames.push((true, old, "seed".into()));
-        }
+        // rename the Group Input's "a" port → "seed" via the port editor
+        let gi = app
+            .graph
+            .nodes()
+            .find(|(_, n)| n.node_type() == octans_core::GROUP_INPUT_TYPE)
+            .map(|(id, _)| id)
+            .expect("body has a Group Input node");
+        app.rename_group_port(gi.0, "a", "seed");
         app.pop_level();
 
         assert!(
@@ -847,89 +795,30 @@ mod iface_tests {
         assert!(!app.iface_selected);
     }
 
-    /// Splitting a boundary port moves it out of the stacked box into its own box; restack
-    /// collapses everything back to a single box.
+    /// The Group I/O port editor adds and removes ports on the node (the zone's interface).
     #[test]
-    fn split_then_restack_iface_boxes() {
+    fn group_io_port_editor_adds_and_removes_ports() {
         let mut app = OctansApp::from_scene(SceneKind::Loops);
         let fib = fib_loop(&app);
         app.enter_composite(fib.0);
-        // seed one input box holding all input boundaries
-        let n_in = app.edit_stack.last().unwrap().orig_inputs.len();
-        assert!(n_in >= 2, "fib loop exposes ≥2 inputs");
-        {
-            let level = app.edit_stack.last_mut().unwrap();
-            level.in_boxes.push(crate::navigate::IfaceBox {
-                pos: egui::pos2(0.0, 0.0),
-                ports: (0..n_in).collect(),
-            });
-        }
-        app.split_iface_port(true, 0);
-        {
-            let level = app.edit_stack.last().unwrap();
-            assert_eq!(level.in_boxes.len(), 2, "split created a second box");
-            assert!(
-                level.in_boxes.iter().any(|b| b.ports == vec![0]),
-                "port 0 is alone in its own box"
-            );
-            let stacked = level.in_boxes.iter().find(|b| b.ports.len() > 1);
-            assert!(
-                stacked.map(|b| !b.ports.contains(&0)).unwrap_or(true),
-                "port 0 removed from the stacked box"
-            );
-        }
-        app.restack_iface();
-        assert!(
-            app.edit_stack.last().unwrap().in_boxes.is_empty(),
-            "restack cleared the boxes for lazy re-init"
-        );
-
-        // Splitting straight from the empty (restacked) state must not orphan the other ports:
-        // it seeds a full stack first, then peels port 1 off.
-        app.split_iface_port(true, 1);
-        let level = app.edit_stack.last().unwrap();
-        let all: std::collections::HashSet<usize> = level
-            .in_boxes
-            .iter()
-            .flat_map(|b| b.ports.iter().copied())
-            .collect();
-        assert_eq!(
-            all,
-            (0..n_in).collect(),
-            "every boundary still lives in some box after split-from-empty"
-        );
-        assert!(level.in_boxes.iter().any(|b| b.ports == vec![1]));
-    }
-
-    /// Removing a boundary re-indexes the interface boxes: the removed port drops out and every
-    /// higher index shifts down by one (so boxes keep pointing at the right boundaries).
-    #[test]
-    fn removing_boundary_reindexes_boxes() {
-        let mut app = OctansApp::from_scene(SceneKind::Loops);
-        let fib = fib_loop(&app);
-        app.enter_composite(fib.0);
-        // Pure box-index math: a box holding boundary indices {0,2} and another holding {1}.
-        {
-            let level = app.edit_stack.last_mut().unwrap();
-            level.in_boxes = vec![
-                crate::navigate::IfaceBox {
-                    pos: egui::pos2(0.0, 0.0),
-                    ports: vec![0, 2],
-                },
-                crate::navigate::IfaceBox {
-                    pos: egui::pos2(0.0, 0.0),
-                    ports: vec![1],
-                },
-            ];
-        }
-        // remove boundary index 1: box2 empties (dropped), box1's `2` shifts to `1`
-        app.iface_boxes_after_remove(true, 1);
-        let level = app.edit_stack.last().unwrap();
-        assert_eq!(level.in_boxes.len(), 1, "emptied box was pruned");
-        assert_eq!(
-            level.in_boxes[0].ports,
-            vec![0, 1],
-            "index 2 shifted down to 1"
-        );
+        let gi = app
+            .graph
+            .nodes()
+            .find(|(_, n)| n.node_type() == octans_core::GROUP_INPUT_TYPE)
+            .map(|(id, _)| id)
+            .expect("body has a Group Input node");
+        let has = |app: &OctansApp, p: &str| {
+            app.graph
+                .node(gi)
+                .unwrap()
+                .outputs()
+                .iter()
+                .any(|s| s.name == p)
+        };
+        assert!(!has(&app, "extra"));
+        app.add_group_port(gi.0, "extra", "octans.f64");
+        assert!(has(&app, "extra"), "port added to the Group Input node");
+        app.remove_group_port(gi.0, "extra");
+        assert!(!has(&app, "extra"), "port removed again");
     }
 }

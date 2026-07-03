@@ -308,6 +308,9 @@ pub struct OctansApp {
     /// The Shift+A / right-click add-menu: `(screen pos, world pos)` where it opened.
     pub(crate) add_menu_at: Option<(egui::Pos2, egui::Pos2)>,
     pub(crate) add_menu_filter: String,
+    /// Draft name/type for the "add port" row of the Group I/O editor.
+    pub(crate) new_port_name: String,
+    pub(crate) new_port_type: String,
     pub(crate) template_counter: usize,
     pub(crate) loop_count: usize,
 
@@ -466,6 +469,8 @@ impl OctansApp {
             iface_selected: false,
             add_menu_at: None,
             add_menu_filter: String::new(),
+            new_port_name: String::new(),
+            new_port_type: "octans.f64".to_string(),
             loop_count: 3,
             property_renderers: crate::params::PropertyRenderers::default(),
             right_tab: RightTab::Properties,

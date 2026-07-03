@@ -318,10 +318,20 @@ impl OctansApp {
     /// The Blender-style properties region (right side panel, 🔧 tab): everything about the
     /// current selection — identity, parameters, sockets, live outputs.
     pub(crate) fn properties_ui(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) {
-        // Inside a group/loop body with the interface selected → edit its in/out contract.
-        if self.iface_selected && !self.edit_stack.is_empty() {
-            self.body_interface_editor(ui);
-            return;
+        // A Group Input / Output node selected inside a body → edit the zone's interface ports.
+        if !self.edit_stack.is_empty() {
+            if let Some(sel) = self.selected {
+                let is_gio = self.graph.node(sel).is_some_and(|n| {
+                    matches!(
+                        n.node_type(),
+                        octans_core::GROUP_INPUT_TYPE | octans_core::GROUP_OUTPUT_TYPE
+                    )
+                });
+                if is_gio {
+                    self.group_io_port_editor(ui, sel.0);
+                    return;
+                }
+            }
         }
         // A node selected INSIDE a composite container edits the backing template.
         if self.body_sel.is_some() {
