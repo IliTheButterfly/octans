@@ -338,6 +338,9 @@ impl OctansApp {
         let mut tab_click: Option<(usize, usize)> = None;
         let mut collapse_click: Option<usize> = None;
         let mut body_click: Option<(usize, usize, usize)> = None;
+        // Clickable body-node rects inside containers — interacted AFTER the node loop so they
+        // win the pointer over the parent container node (egui: later interact wins overlap).
+        let mut body_hits: Vec<(usize, usize, usize, egui::Rect, String, String)> = Vec::new();
         let mut drag: Option<(NodeId, egui::Vec2)> = None;
         let mut drag_started: Option<NodeId> = None;
         let mut drag_stopped: Option<NodeId> = None;
@@ -682,20 +685,16 @@ impl OctansApp {
                                     value_color(pp.ty_id),
                                 );
                             }
-                            let bresp = ui.interact(
+                            // Defer the interact: register it after the node loop so the parent
+                            // container node doesn't steal the click.
+                            body_hits.push((
+                                vn.id.0,
+                                cd.tab,
+                                i,
                                 br,
-                                egui::Id::new(("body-node", vn.id.0, i)),
-                                egui::Sense::click(),
-                            );
-                            if bresp.clicked() {
-                                body_click = Some((vn.id.0, cd.tab, i));
-                            }
-                            if bresp.hovered() {
-                                bresp.on_hover_text(format!(
-                                    "{} — click to edit (edits the template `{}`)",
-                                    bn.label, cd.branches[cd.tab]
-                                ));
-                            }
+                                bn.label.clone(),
+                                cd.branches[cd.tab].clone(),
+                            ));
                         }
                     }
                     None => {
@@ -1013,6 +1012,22 @@ impl OctansApp {
             }
             if self.compile_error.is_some() {
                 self.recompile();
+            }
+        }
+
+        // Body-node clicks inside containers — registered here (after the node loop) so they win
+        // the pointer over the parent container node and actually select the inner node to edit.
+        for (cid, tab, i, br, label, branch) in &body_hits {
+            let bresp = ui.interact(
+                *br,
+                egui::Id::new(("body-node", *cid, *i)),
+                egui::Sense::click(),
+            );
+            if bresp.clicked() {
+                body_click = Some((*cid, *tab, *i));
+            }
+            if bresp.hovered() {
+                bresp.on_hover_text(format!("{label} — click to edit (template `{branch}`)"));
             }
         }
 
