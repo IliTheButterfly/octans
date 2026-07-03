@@ -308,9 +308,13 @@ pub struct OctansApp {
     // undo / redo
     pub(crate) undo_stack: Vec<history::EditAction>,
     pub(crate) redo_stack: Vec<history::EditAction>,
-    /// A node drag in progress: `(node, its manual position before the drag)`.
-    pub(crate) drag_start: Option<(usize, Option<egui::Pos2>)>,
+    /// A node drag in progress: `(grabbed node, [(member, its before-position)])`. When the
+    /// grabbed node is part of a multi-selection, every selected node moves together.
+    pub(crate) drag_start: Option<DragGroup>,
 }
+
+/// A drag in progress: the grabbed node id + every moving member with its pre-drag position.
+pub(crate) type DragGroup = (usize, Vec<(usize, Option<(f32, f32)>)>);
 
 impl OctansApp {
     pub fn new(_cc: &eframe::CreationContext<'_>, kind: SceneKind) -> Self {

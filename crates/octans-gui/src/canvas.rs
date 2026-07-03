@@ -808,48 +808,77 @@ impl OctansApp {
         // Apply a node drag: move it in world space and remember the manual position. The whole
         // drag is recorded as ONE undoable MoveNode (captured at start, pushed at stop).
         if let Some(id) = drag_started {
-            self.drag_start = Some((id.0, self.manual_pos.get(&id.0).copied()));
+            // The move group: the whole multi-selection if the grabbed node is in it, else just
+            // the grabbed node.
+            let members: Vec<usize> = if self.sel_set.contains(&id.0) && self.sel_set.len() > 1 {
+                self.sel_set.iter().copied().collect()
+            } else {
+                vec![id.0]
+            };
+            let before = members
+                .iter()
+                .map(|&m| (m, self.manual_pos.get(&m).map(|p| (p.x, p.y))))
+                .collect();
+            self.drag_start = Some((id.0, before));
         }
-        if let Some((id, d)) = drag {
-            let size = self.layout.rects[id.0].size();
-            let pos = self.layout.rects[id.0].min + d / zoom;
-            self.manual_pos.insert(id.0, pos);
-            self.layout.rects[id.0] = egui::Rect::from_min_size(pos, size);
+        if let Some((_, d)) = drag {
+            if let Some((_, members)) = self.drag_start.clone() {
+                for (m, _) in members {
+                    if let Some(r) = self.layout.rects.get(m) {
+                        let size = r.size();
+                        let pos = r.min + d / zoom;
+                        self.manual_pos.insert(m, pos);
+                        self.layout.rects[m] = egui::Rect::from_min_size(pos, size);
+                    }
+                }
+            }
         }
         if let Some(id) = drag_stopped {
             if let Some((sid, before)) = self.drag_start.take() {
                 if sid == id.0 {
-                    // Dropped ONTO a container (a different composite's box)? Absorb it into
-                    // that container's body (Blender: drag a node into a zone).
+                    // A lone node dropped ONTO a container absorbs into its body (Blender: drag a
+                    // node into a zone). Multi-drags never absorb — they just move.
                     let center = self.layout.rects[id.0].center();
-                    let target = self
-                        .containers
-                        .keys()
-                        .copied()
-                        .filter(|&c| c != id.0)
-                        .find(|&c| self.layout.rects.get(c).is_some_and(|r| r.contains(center)));
+                    let solo = before.len() == 1;
+                    let target = if solo {
+                        self.containers
+                            .keys()
+                            .copied()
+                            .filter(|&c| c != id.0)
+                            .find(|&c| self.layout.rects.get(c).is_some_and(|r| r.contains(center)))
+                    } else {
+                        None
+                    };
                     if let Some(c) = target {
                         if self.absorb_into_container(c, id.0) {
                             // absorb records its own compound edit + rebuilds
-                        } else if let Some((x, y)) =
-                            before.map(|p| (p.x, p.y)).or(Some((center.x, center.y)))
-                        {
-                            // refused (e.g. a composite) — leave it where dropped, record the move
+                        } else {
                             let after = self.layout.rects[id.0].min;
                             self.push_edit(crate::history::EditAction::MoveNode {
                                 id: id.0,
-                                before: Some((x, y)),
+                                before: before[0].1,
                                 after: (after.x, after.y),
                             });
                         }
                     } else {
-                        let after = self.layout.rects[id.0].min;
-                        if before != Some(after) {
-                            self.push_edit(crate::history::EditAction::MoveNode {
-                                id: id.0,
-                                before: before.map(|p| (p.x, p.y)),
-                                after: (after.x, after.y),
-                            });
+                        // Record each moved node's displacement as ONE compound undo step.
+                        let moves: Vec<crate::history::EditAction> = before
+                            .iter()
+                            .filter_map(|&(m, b)| {
+                                let after = self.layout.rects.get(m)?.min;
+                                (b != Some((after.x, after.y))).then_some(
+                                    crate::history::EditAction::MoveNode {
+                                        id: m,
+                                        before: b,
+                                        after: (after.x, after.y),
+                                    },
+                                )
+                            })
+                            .collect();
+                        match moves.len() {
+                            0 => {}
+                            1 => self.push_edit(moves.into_iter().next().unwrap()),
+                            _ => self.push_edit(crate::history::EditAction::Compound(moves)),
                         }
                     }
                 }

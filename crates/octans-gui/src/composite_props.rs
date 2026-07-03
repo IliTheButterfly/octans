@@ -1329,3 +1329,50 @@ mod absorb_tests {
         assert!(!app.absorb_into_container(loops[0].0, loops[1].0));
     }
 }
+
+#[cfg(test)]
+mod move_tests {
+    use crate::history::EditAction;
+    use crate::scene::SceneKind;
+    use crate::OctansApp;
+    use eframe::egui::pos2;
+
+    /// A multi-node move is recorded as one Compound of MoveNodes; a single undo restores every
+    /// node's prior position (the drag handler moves the whole selection together).
+    #[test]
+    fn compound_move_undoes_all_nodes_at_once() {
+        let mut app = OctansApp::from_scene(SceneKind::Diagnostics);
+        // pretend two nodes were dragged from auto-layout to explicit spots
+        app.manual_pos.insert(0, pos2(100.0, 100.0));
+        app.manual_pos.insert(1, pos2(200.0, 120.0));
+        app.push_edit(EditAction::Compound(vec![
+            EditAction::MoveNode {
+                id: 0,
+                before: None,
+                after: (100.0, 100.0),
+            },
+            EditAction::MoveNode {
+                id: 1,
+                before: None,
+                after: (200.0, 120.0),
+            },
+        ]));
+
+        app.undo();
+        assert!(!app.manual_pos.contains_key(&0), "node 0 move undone");
+        assert!(
+            !app.manual_pos.contains_key(&1),
+            "node 1 move undone in the same step"
+        );
+
+        app.redo();
+        assert_eq!(
+            app.manual_pos.get(&0).map(|p| (p.x, p.y)),
+            Some((100.0, 100.0))
+        );
+        assert_eq!(
+            app.manual_pos.get(&1).map(|p| (p.x, p.y)),
+            Some((200.0, 120.0))
+        );
+    }
+}
