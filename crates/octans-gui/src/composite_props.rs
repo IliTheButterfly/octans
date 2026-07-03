@@ -1240,6 +1240,31 @@ mod container_tests {
         );
     }
 
+    /// A node whose input count depends on its config (Math's op arity) reshapes when the config
+    /// changes, and any wire into a port that no longer exists is pruned.
+    #[test]
+    fn changing_arity_prunes_now_invalid_wires() {
+        let mut app = OctansApp::from_scene(SceneKind::Diagnostics);
+        let v1 = app
+            .add_node_with_config("octans.math.value", serde_json::json!({ "value": 1.0 }))
+            .unwrap();
+        let v2 = app
+            .add_node_with_config("octans.math.value", serde_json::json!({ "value": 2.0 }))
+            .unwrap();
+        let m = app
+            .add_node_with_config("octans.math.math", serde_json::json!({ "op": "add" }))
+            .unwrap();
+        assert!(app.try_connect(v1, "value", m, "a"));
+        assert!(app.try_connect(v2, "value", m, "b"));
+        // add (a,b) → floor (a only): the `b` wire must be pruned as the port disappears.
+        app.set_param_field(m.0, "op", serde_json::json!("floor"));
+        assert!(app.graph.has_edge(v1, "value", m, "a"), "`a` wire kept");
+        assert!(
+            !app.graph.has_edge(v2, "value", m, "b"),
+            "`b` wire pruned (floor is unary)"
+        );
+    }
+
     /// The Math node exposes exactly the operands its op uses (Blender behavior): `floor` is
     /// unary, `add` binary, `multiply_add` ternary — and changing the op reshapes the ports.
     #[test]
