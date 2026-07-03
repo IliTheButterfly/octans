@@ -45,6 +45,38 @@ impl OctansApp {
                     }
                     ui.weak("gather/scatter/switch are in `core` below — set type & arity in 🔧");
                 });
+                // Blank zones — created empty (a Group Input → Group Output passthrough) with no
+                // template; double-click / ↳ edit to go inside and add nodes.
+                ui.horizontal_wrapped(|ui| {
+                    for (label, kind, tip) in [
+                        (
+                            "▣ group",
+                            "group",
+                            "a reusable group node — enter to build its body",
+                        ),
+                        ("🔁 loop", "loop", "a repeat zone (iteration count in 🔧)"),
+                        ("∥ map", "map", "a data-parallel fan-out over a vector"),
+                        (
+                            "🔀 switch",
+                            "branch_switch",
+                            "an N-case switch (a `select` input picks the case)",
+                        ),
+                        (
+                            "🔘 if/else",
+                            "bool_switch",
+                            "a boolean switch (false / true branches)",
+                        ),
+                        (
+                            "⚖ strategy",
+                            "strategy",
+                            "a Pyxis-tunable set of interchangeable bodies",
+                        ),
+                    ] {
+                        if ui.button(label).on_hover_text(tip).clicked() {
+                            structural = Some(kind);
+                        }
+                    }
+                });
                 ui.separator();
 
                 // --- group templates: capture / instantiate / map / loop ---

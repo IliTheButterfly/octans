@@ -498,12 +498,27 @@ impl OctansApp {
             let nm = self.new_port_name.clone();
             let resp = ui.add(
                 egui::TextEdit::singleline(&mut self.new_port_name)
-                    .hint_text("new port name")
+                    .hint_text("port name (optional)")
                     .desired_width(ui.available_width().max(60.0)),
             );
             let enter = resp.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
-            if (add || enter) && !nm.trim().is_empty() {
-                op = Some(Op::Add(nm.trim().to_string(), self.new_port_type.clone()));
+            if add || enter {
+                // Auto-name if blank so "add" always does something (in / in2 / …, out / …).
+                let name = if nm.trim().is_empty() {
+                    let base = if is_in { "in" } else { "out" };
+                    let taken = |n: &str| ports.iter().any(|(p, _)| p == n);
+                    if taken(base) {
+                        (2..)
+                            .map(|i| format!("{base}{i}"))
+                            .find(|n| !taken(n))
+                            .unwrap()
+                    } else {
+                        base.to_string()
+                    }
+                } else {
+                    nm.trim().to_string()
+                };
+                op = Some(Op::Add(name, self.new_port_type.clone()));
             }
         });
         match op {
@@ -793,6 +808,33 @@ mod iface_tests {
             "scene switch abandoned the recursion"
         );
         assert!(!app.iface_selected);
+    }
+
+    /// Group I/O editing is generic across container kinds — including Map (the tracker's detect
+    /// body). Adding a port to a Map body's Group Input works like any other zone.
+    #[test]
+    fn map_body_group_io_is_editable() {
+        let mut app = OctansApp::from_scene(SceneKind::Tracker);
+        let map = app
+            .composite_branches
+            .iter()
+            .find(|(_, i)| i.kind == "map")
+            .map(|(id, _)| *id)
+            .expect("tracker has a map composite");
+        app.enter_composite(map);
+        let gi = app
+            .graph
+            .nodes()
+            .find(|(_, n)| n.node_type() == octans_core::GROUP_INPUT_TYPE)
+            .map(|(id, _)| id)
+            .expect("map body has a Group Input node");
+        let before = app.graph.node(gi).unwrap().outputs().len();
+        app.add_group_port(gi.0, "gain", "octans.f64");
+        assert_eq!(
+            app.graph.node(gi).unwrap().outputs().len(),
+            before + 1,
+            "the Map body's Group Input gained a port"
+        );
     }
 
     /// The Group I/O port editor adds and removes ports on the node (the zone's interface).

@@ -8,26 +8,61 @@
 use crate::history::{EdgeRec, EditAction};
 use crate::{CompositeInfo, OctansApp};
 
-/// A pending interface change: the new body spec + the boundary renames it introduces
-/// `(is_input, old, new)`.
-type InterfaceChange = (octans_core::BodySpec, Vec<(bool, String, String)>);
 use eframe::egui::{self, Color32};
 use octans_core::{NodeId, TypeSpec, Value};
 
-/// A boundary name not already used on either side of the interface (`value`, `value_2`, …).
-fn unique_boundary(
-    inputs: &[octans_core::BoundarySpec],
-    outputs: &[octans_core::BoundarySpec],
-    base: &str,
-) -> String {
-    let taken = |n: &str| inputs.iter().any(|b| b.name == n) || outputs.iter().any(|b| b.name == n);
-    if !taken(base) {
-        return base.to_string();
+/// The ports `(name, type-id)` of a Group I/O node in a body spec (read from its config).
+fn spec_group_ports(spec: &octans_core::BodySpec, idx: usize) -> Vec<(String, String)> {
+    spec.nodes
+        .get(idx)
+        .and_then(|n| n.config.get("ports"))
+        .and_then(|p| p.as_array())
+        .map(|arr| {
+            arr.iter()
+                .filter_map(|p| {
+                    Some((
+                        p.get("name")?.as_str()?.to_string(),
+                        p.get("elem")?.as_str()?.to_string(),
+                    ))
+                })
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+/// Write a Group I/O node's port set back into its config.
+fn set_spec_group_ports(spec: &mut octans_core::BodySpec, idx: usize, ports: &[(String, String)]) {
+    if let Some(n) = spec.nodes.get_mut(idx) {
+        n.config = serde_json::json!({
+            "ports": ports.iter()
+                .map(|(nm, e)| serde_json::json!({ "name": nm, "elem": e }))
+                .collect::<Vec<_>>()
+        });
     }
-    (2..)
-        .map(|i| format!("{base}_{i}"))
-        .find(|n| !taken(n))
-        .unwrap()
+}
+
+/// Re-derive a body's boundary lists from its Group Input / Output node ports (the interface).
+fn rederive_boundaries(spec: &mut octans_core::BodySpec, gi: Option<usize>, go: Option<usize>) {
+    if let Some(gi) = gi {
+        spec.inputs = spec_group_ports(spec, gi)
+            .into_iter()
+            .map(|(n, _)| octans_core::BoundarySpec {
+                name: n.clone(),
+                node: gi,
+                port: n,
+            })
+            .collect();
+    }
+    if let Some(go) = go {
+        spec.outputs = spec_group_ports(spec, go)
+            .into_iter()
+            .map(|(n, _)| octans_core::BoundarySpec {
+                name: n.clone(),
+                node: go,
+                port: n,
+            })
+            .collect();
+    }
 }
 
 impl OctansApp {
@@ -351,9 +386,10 @@ impl OctansApp {
         ui.separator();
     }
 
-    /// Add/remove/rename a template's boundary inputs & outputs — the group "interface" panel.
-    /// Renames migrate the composite's graph edges (undoably); adds expose an unexposed inner
-    /// port; removes drop the boundary (its wires orphan).
+    /// The group "interface" panel: rename / remove / add the zone's inputs & outputs. Ports are
+    /// added INDIVIDUALLY (name + type), as ports on the body's Group Input / Output nodes — not
+    /// by exposing some inner node's socket. Works the same for every container kind. Renames
+    /// migrate the composite's graph edges (undoably).
     pub(crate) fn interface_editor(&mut self, ui: &mut egui::Ui, tname: &str) {
         let Some(spec) = self
             .templates
@@ -363,122 +399,135 @@ impl OctansApp {
         else {
             return;
         };
-        ui.label(egui::RichText::new("interface").small().strong());
-
-        // Which inner ports are still unexposed (candidates for a new boundary)?
-        let built: Vec<Option<Box<dyn octans_core::Node>>> = spec
+        let gi = spec
             .nodes
             .iter()
-            .map(|ns| self.node_registry.build(&ns.type_id, &ns.config))
-            .collect();
-        let mut avail_in: Vec<(usize, String)> = Vec::new();
-        let mut avail_out: Vec<(usize, String)> = Vec::new();
-        for (i, node) in built.iter().enumerate() {
-            let Some(node) = node else { continue };
-            for p in node.inputs() {
-                let exposed = spec.inputs.iter().any(|b| b.node == i && b.port == p.name);
-                let fed = spec.edges.iter().any(|e| e.to == i && e.to_port == p.name);
-                if !exposed && !fed {
-                    avail_in.push((i, p.name.to_string()));
-                }
-            }
-            for p in node.outputs() {
-                let exposed = spec.outputs.iter().any(|b| b.node == i && b.port == p.name);
-                if !exposed {
-                    avail_out.push((i, p.name.to_string()));
-                }
-            }
+            .position(|n| n.type_id == octans_core::GROUP_INPUT_TYPE);
+        let go = spec
+            .nodes
+            .iter()
+            .position(|n| n.type_id == octans_core::GROUP_OUTPUT_TYPE);
+        ui.label(egui::RichText::new("interface").small().strong());
+
+        // One `Op` on either side; applied to the gi/go node's ports, boundaries re-derived.
+        enum Op {
+            Rename(bool, String, String),
+            Remove(bool, String),
+            Add(bool, String, String),
         }
+        let mut op: Option<Op> = None;
 
-        let mut edit: Option<InterfaceChange> = None;
-
-        // inputs
-        for (idx, b) in spec.inputs.iter().enumerate() {
-            let mut nm = b.name.clone();
+        for (is_in, node_idx, arrow) in [(true, gi, "‹in "), (false, go, "out›")] {
+            let Some(idx) = node_idx else { continue };
+            let ports = spec_group_ports(&spec, idx);
+            for (name, tyid) in &ports {
+                ui.horizontal(|ui| {
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        if ui.small_button("✕").clicked() {
+                            op = Some(Op::Remove(is_in, name.clone()));
+                        }
+                        ui.weak(tyid.rsplit('.').next().unwrap_or(tyid));
+                        let mut nm = name.clone();
+                        if ui
+                            .add(
+                                egui::TextEdit::singleline(&mut nm)
+                                    .desired_width(ui.available_width().max(60.0)),
+                            )
+                            .changed()
+                            && nm.trim() != name
+                        {
+                            op = Some(Op::Rename(is_in, name.clone(), nm));
+                        }
+                    });
+                });
+            }
             ui.horizontal(|ui| {
-                ui.small("‹in");
-                if ui
-                    .add(egui::TextEdit::singleline(&mut nm).desired_width(120.0))
-                    .changed()
-                    && !nm.is_empty()
-                    && nm != b.name
-                    && !spec.inputs.iter().any(|o| o.name == nm)
-                {
-                    let mut s = spec.clone();
-                    let old = s.inputs[idx].name.clone();
-                    s.inputs[idx].name = nm.clone();
-                    edit = Some((s, vec![(true, old, nm.clone())]));
-                }
-                if spec.inputs.len() > 1 && ui.small_button("✕").clicked() {
-                    let mut s = spec.clone();
-                    s.inputs.remove(idx);
-                    edit = Some((s, vec![]));
+                ui.small(arrow);
+                egui::ComboBox::from_id_salt(("iface-add", tname, is_in))
+                    .selected_text(
+                        self.new_port_type
+                            .rsplit('.')
+                            .next()
+                            .unwrap_or(&self.new_port_type)
+                            .to_string(),
+                    )
+                    .width(66.0)
+                    .show_ui(ui, |ui| {
+                        for (label, tid) in crate::navigate::GROUP_IO_TYPES {
+                            ui.selectable_value(&mut self.new_port_type, tid.to_string(), *label);
+                        }
+                    });
+                if ui.small_button("➕").clicked() {
+                    let base = if is_in { "in" } else { "out" };
+                    let taken = |n: &str| ports.iter().any(|(p, _)| p == n);
+                    let name = if taken(base) {
+                        (2..)
+                            .map(|i| format!("{base}{i}"))
+                            .find(|n| !taken(n))
+                            .unwrap()
+                    } else {
+                        base.to_string()
+                    };
+                    op = Some(Op::Add(is_in, name, self.new_port_type.clone()));
                 }
             });
         }
-        if !avail_in.is_empty() {
-            ui.menu_button("➕ input", |ui| {
-                for (node, port) in &avail_in {
-                    if ui.button(format!("#{node} · {port}")).clicked() {
-                        let mut s = spec.clone();
-                        let base = port.clone();
-                        let name = unique_boundary(&s.inputs, &s.outputs, &base);
-                        s.inputs.push(octans_core::BoundarySpec {
-                            name,
-                            node: *node,
-                            port: port.clone(),
-                        });
-                        edit = Some((s, vec![]));
-                        ui.close_menu();
+
+        // Apply the op to the chosen gi/go node's ports, re-derive boundaries, migrate renames.
+        if let Some(op) = op {
+            let mut s = spec.clone();
+            let mut renames: Vec<(bool, String, String)> = Vec::new();
+            let target = |is_in: bool| if is_in { gi } else { go };
+            match op {
+                Op::Add(is_in, name, elem) => {
+                    if let Some(idx) = target(is_in) {
+                        let mut ports = spec_group_ports(&s, idx);
+                        ports.push((name, elem));
+                        set_spec_group_ports(&mut s, idx, &ports);
                     }
                 }
-            });
-        }
-        // outputs
-        for (idx, b) in spec.outputs.iter().enumerate() {
-            let mut nm = b.name.clone();
-            ui.horizontal(|ui| {
-                ui.small("out›");
-                if ui
-                    .add(egui::TextEdit::singleline(&mut nm).desired_width(120.0))
-                    .changed()
-                    && !nm.is_empty()
-                    && nm != b.name
-                    && !spec.outputs.iter().any(|o| o.name == nm)
-                {
-                    let mut s = spec.clone();
-                    let old = s.outputs[idx].name.clone();
-                    s.outputs[idx].name = nm.clone();
-                    edit = Some((s, vec![(false, old, nm.clone())]));
-                }
-                if spec.outputs.len() > 1 && ui.small_button("✕").clicked() {
-                    let mut s = spec.clone();
-                    s.outputs.remove(idx);
-                    edit = Some((s, vec![]));
-                }
-            });
-        }
-        if !avail_out.is_empty() {
-            ui.menu_button("➕ output", |ui| {
-                for (node, port) in &avail_out {
-                    if ui.button(format!("#{node} · {port}")).clicked() {
-                        let mut s = spec.clone();
-                        let base = port.clone();
-                        let name = unique_boundary(&s.inputs, &s.outputs, &base);
-                        s.outputs.push(octans_core::BoundarySpec {
-                            name,
-                            node: *node,
-                            port: port.clone(),
+                Op::Remove(is_in, name) => {
+                    if let Some(idx) = target(is_in) {
+                        let mut ports = spec_group_ports(&s, idx);
+                        ports.retain(|(p, _)| p != &name);
+                        set_spec_group_ports(&mut s, idx, &ports);
+                        // drop wires touching the removed port on the node's exposed side
+                        s.edges.retain(|e| {
+                            if is_in {
+                                !(e.from == idx && e.from_port == name)
+                            } else {
+                                !(e.to == idx && e.to_port == name)
+                            }
                         });
-                        edit = Some((s, vec![]));
-                        ui.close_menu();
                     }
                 }
-            });
-        }
-
-        if let Some((new_spec, renames)) = edit {
-            self.apply_interface_edit(tname, new_spec, renames);
+                Op::Rename(is_in, old, new) => {
+                    let new = new.trim().to_string();
+                    if let Some(idx) = target(is_in) {
+                        let mut ports = spec_group_ports(&s, idx);
+                        if new.is_empty() || ports.iter().any(|(p, _)| p == &new) {
+                            return;
+                        }
+                        for (p, _) in ports.iter_mut() {
+                            if *p == old {
+                                *p = new.clone();
+                            }
+                        }
+                        set_spec_group_ports(&mut s, idx, &ports);
+                        for e in s.edges.iter_mut() {
+                            if is_in && e.from == idx && e.from_port == old {
+                                e.from_port = new.clone();
+                            }
+                            if !is_in && e.to == idx && e.to_port == old {
+                                e.to_port = new.clone();
+                            }
+                        }
+                        renames.push((is_in, old, new));
+                    }
+                }
+            }
+            rederive_boundaries(&mut s, gi, go);
+            self.apply_interface_edit(tname, s, renames);
         }
     }
 
@@ -1051,6 +1100,30 @@ mod container_tests {
         // Undo restores the un-labeled state.
         app.undo();
         assert_eq!(app.composite_branches[&id].label_for(0), info.branches[0]);
+    }
+
+    /// Every blank zone kind is instantiable from scratch (no template needed) — including Map,
+    /// which is now placeable from the palette. (A fresh zone's input is unwired, so it only
+    /// compiles once connected; here we just assert it places as a composite of its kind.)
+    #[test]
+    fn blank_zones_of_every_kind_are_instantiable() {
+        for kind in [
+            "group",
+            "loop",
+            "map",
+            "branch_switch",
+            "bool_switch",
+            "strategy",
+        ] {
+            let mut app = OctansApp::from_scene(SceneKind::Diagnostics);
+            let before = app.graph.node_count();
+            app.add_blank_zone(kind);
+            assert!(
+                app.composite_branches.values().any(|i| i.kind == kind),
+                "{kind} zone was placed"
+            );
+            assert!(app.graph.node_count() > before, "{kind} added a node");
+        }
     }
 
     /// A blank branch switch places with two INDEPENDENT private bodies (no shared template, none
