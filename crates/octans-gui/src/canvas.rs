@@ -391,6 +391,9 @@ impl OctansApp {
         let mut drag_stopped: Option<NodeId> = None;
         let mut inline_edits: Vec<(NodeId, String, &'static str, crate::inspector::SocketVal)> =
             Vec::new();
+        // On-node value edits `(node, field, new json)` — Blender-style editable values shown on
+        // the node body (threshold, radius, …), applied after the loop.
+        let mut param_edits: Vec<(usize, String, serde_json::Value)> = Vec::new();
         for vn in &self.view.nodes {
             if vn.dead {
                 continue;
@@ -920,6 +923,64 @@ impl OctansApp {
                 );
             }
 
+            // On-node value fields (Blender edits scalar values right on the node): render each
+            // bool/int/float config param below the pins as an editable widget.
+            if !collapsed && zoom >= 0.6 {
+                let params = self.node_scalar_params(vn.id.0);
+                if !params.is_empty() {
+                    let n_pins = vn.inputs.len().max(vn.outputs.len());
+                    let ptop = wr.top() + self.pins_top(vn.id.0) + n_pins as f32 * PIN_ROW;
+                    for (k, (name, kind, cur)) in params.iter().enumerate() {
+                        let wy = ptop + (k as f32 + 0.5) * PIN_ROW;
+                        painter.text(
+                            cam.to_screen(pos2(wr.left() + 8.0, wy), origin),
+                            Align2::LEFT_CENTER,
+                            name,
+                            pin_font.clone(),
+                            Color32::from_gray(190),
+                        );
+                        let w = 62.0 * zoom;
+                        let field = egui::Rect::from_min_size(
+                            cam.to_screen(pos2(wr.right() - 8.0, wy), origin)
+                                - egui::vec2(w, 8.0 * zoom),
+                            egui::vec2(w, 16.0 * zoom),
+                        );
+                        match kind {
+                            octans_core::ParamKind::Bool => {
+                                let mut b = cur.as_bool().unwrap_or(false);
+                                if ui
+                                    .put(field, egui::Checkbox::without_text(&mut b))
+                                    .changed()
+                                {
+                                    param_edits.push((vn.id.0, name.clone(), serde_json::json!(b)));
+                                }
+                            }
+                            octans_core::ParamKind::Int { min, max } => {
+                                let mut v = cur.as_i64().unwrap_or(0);
+                                let mut dv = egui::DragValue::new(&mut v);
+                                if let (Some(lo), Some(hi)) = (min, max) {
+                                    dv = dv.range(*lo as i64..=*hi as i64);
+                                }
+                                if ui.put(field, dv).changed() {
+                                    param_edits.push((vn.id.0, name.clone(), serde_json::json!(v)));
+                                }
+                            }
+                            octans_core::ParamKind::Float { min, max } => {
+                                let mut v = cur.as_f64().unwrap_or(0.0);
+                                let mut dv = egui::DragValue::new(&mut v).speed(0.05);
+                                if let (Some(lo), Some(hi)) = (min, max) {
+                                    dv = dv.range(*lo..=*hi);
+                                }
+                                if ui.put(field, dv).changed() {
+                                    param_edits.push((vn.id.0, name.clone(), serde_json::json!(v)));
+                                }
+                            }
+                            _ => {}
+                        }
+                    }
+                }
+            }
+
             // Inline output preview (P): a thumbnail/value swatch of the node's first output.
             if self.previewed.contains(&vn.id.0) && !collapsed {
                 if let Some(p) = vn.outputs.first() {
@@ -1132,6 +1193,11 @@ impl OctansApp {
             if self.compile_error.is_some() {
                 self.recompile();
             }
+        }
+
+        // Apply on-node value-field edits (config params like threshold), one undoable ParamEdit.
+        for (id, field, value) in param_edits {
+            self.set_param_field(id, &field, value);
         }
 
         // Body-node hover tooltips only (Sense::hover, so the press is NOT captured — the parent

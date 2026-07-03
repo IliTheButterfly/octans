@@ -1137,6 +1137,31 @@ mod container_tests {
         );
     }
 
+    /// Scalar config params (a value node's `value`, a threshold's `thr`) are editable ON the
+    /// node in the graph; the edit is an undoable ParamEdit.
+    #[test]
+    fn on_node_scalar_param_edits_and_undoes() {
+        let mut app = OctansApp::from_scene(SceneKind::Diagnostics);
+        let n = app
+            .add_node_with_config("octans.math.value", serde_json::json!({ "value": 1.0 }))
+            .unwrap();
+        let params = app.node_scalar_params(n.0);
+        assert_eq!(params.len(), 1, "one on-node value field");
+        assert_eq!(params[0].0, "value");
+        app.set_param_field(n.0, "value", serde_json::json!(5.0));
+        assert_eq!(
+            app.node_scalar_params(n.0)[0].2.as_f64(),
+            Some(5.0),
+            "edited on the node"
+        );
+        app.undo();
+        assert_eq!(
+            app.node_scalar_params(n.0)[0].2.as_f64(),
+            Some(1.0),
+            "undo restores the value"
+        );
+    }
+
     /// The Math node exposes exactly the operands its op uses (Blender behavior): `floor` is
     /// unary, `add` binary, `multiply_add` ternary — and changing the op reshapes the ports.
     #[test]

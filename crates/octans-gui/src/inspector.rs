@@ -177,6 +177,113 @@ pub(crate) fn socket_value(ty_id: &str, val: SocketVal) -> Option<Value> {
 }
 
 impl OctansApp {
+    /// The scalar config params of a node that are worth editing directly ON the node in the graph
+    /// (Blender shows value fields on the node): bool / int / float. Returns
+    /// `(field name, kind, current json value)`. Everything richer stays in the properties panel.
+    pub(crate) fn node_scalar_params(
+        &self,
+        id: usize,
+    ) -> Vec<(String, octans_core::ParamKind, serde_json::Value)> {
+        let Some(node) = self.graph.node(NodeId(id)) else {
+            return Vec::new();
+        };
+        let Some(schema) = node.param_schema() else {
+            return Vec::new();
+        };
+        let cfg = node.to_json();
+        schema
+            .fields
+            .into_iter()
+            .filter(|f| {
+                matches!(
+                    f.kind,
+                    octans_core::ParamKind::Bool
+                        | octans_core::ParamKind::Int { .. }
+                        | octans_core::ParamKind::Float { .. }
+                )
+            })
+            .map(|f| {
+                let cur = cfg
+                    .get(f.name)
+                    .cloned()
+                    .unwrap_or_else(|| f.kind.default_json());
+                (f.name.to_string(), f.kind, cur)
+            })
+            .collect()
+    }
+
+    /// Set one config field of a node from the canvas (the on-node value fields), rebuilding the
+    /// node and recording an undoable, coalescing `ParamEdit` — mirrors the properties-panel path.
+    pub(crate) fn set_param_field(&mut self, id: usize, field: &str, value: serde_json::Value) {
+        let Some(node) = self.graph.node(NodeId(id)) else {
+            return;
+        };
+        let type_id = node.node_type().to_string();
+        let before = node.to_json();
+        let mut after = before.clone();
+        match after.as_object_mut() {
+            Some(obj) => {
+                obj.insert(field.to_string(), value);
+            }
+            None => return,
+        }
+        let (ins, outs) = (node.inputs(), node.outputs());
+        let Some(new_node) = self.node_registry.build(&type_id, &after) else {
+            return;
+        };
+        let sig = |ps: &[octans_core::PortSpec]| -> Vec<(String, octans_core::TypeSpec)> {
+            ps.iter()
+                .map(|p| (p.name.to_string(), p.ty.clone()))
+                .collect()
+        };
+        let ports_changed =
+            sig(&ins) != sig(&new_node.inputs()) || sig(&outs) != sig(&new_node.outputs());
+        self.graph.replace_node(NodeId(id), new_node);
+        let dropped: Vec<crate::history::EdgeRec> = if ports_changed {
+            self.graph
+                .prune_orphan_edges(NodeId(id))
+                .into_iter()
+                .map(|(f, fp, t, tp)| (f.0, fp, t.0, tp))
+                .collect()
+        } else {
+            Vec::new()
+        };
+        use crate::history::EditAction;
+        let coalesced = matches!(
+            self.undo_stack.last(),
+            Some(EditAction::ParamEdit { id: eid, .. }) if *eid == id
+        );
+        if coalesced {
+            if let Some(EditAction::ParamEdit {
+                after: a,
+                dropped_edges,
+                ..
+            }) = self.undo_stack.last_mut()
+            {
+                *a = after;
+                for d in dropped {
+                    if !dropped_edges.contains(&d) {
+                        dropped_edges.push(d);
+                    }
+                }
+                self.redo_stack.clear();
+            }
+        } else {
+            self.push_edit(EditAction::ParamEdit {
+                id,
+                type_id,
+                before,
+                after,
+                dropped_edges: dropped,
+            });
+        }
+        if ports_changed {
+            self.view = crate::model::ViewGraph::from_graph(&self.graph);
+            self.relayout();
+        }
+        self.recompile();
+    }
+
     fn show_image(
         &mut self,
         ui: &mut egui::Ui,

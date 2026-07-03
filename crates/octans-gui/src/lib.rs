@@ -840,9 +840,22 @@ impl OctansApp {
                 sizes.insert(id, (26.0, 26.0));
             } else if self.node_collapsed.contains(&id) {
                 sizes.insert(id, (layout::NODE_W, layout::TITLE_H + 6.0));
-            } else if self.previewed.contains(&id) {
-                let base = layout::node_height(vn);
-                sizes.insert(id, (layout::NODE_W, base + 78.0));
+            } else {
+                // Reserve a row per on-node value field (Blender shows editable values on the
+                // node) + the preview strip if pinned.
+                let params = self.node_scalar_params(id).len() as f32;
+                let preview = if self.previewed.contains(&id) {
+                    78.0
+                } else {
+                    0.0
+                };
+                if params > 0.0 || preview > 0.0 {
+                    let base = layout::node_height(vn);
+                    sizes.insert(
+                        id,
+                        (layout::NODE_W, base + preview + params * layout::PIN_ROW),
+                    );
+                }
             }
         }
         self.layout = layout::layout_with(&self.view, &sizes);
