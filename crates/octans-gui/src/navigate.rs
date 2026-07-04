@@ -235,6 +235,7 @@ impl OctansApp {
                     writer: *remap.get(&ps.writer)?,
                     elem: ps.elem,
                     initial: ps.initial,
+                    depth: ps.depth,
                 })
             })
             .collect();

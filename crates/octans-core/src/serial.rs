@@ -47,6 +47,14 @@ pub struct PortalSpec {
     pub writer: usize,
     pub elem: String,
     pub initial: serde_json::Value,
+    /// Delay depth `n` in z⁻ⁿ (a read yields the value written `n` ticks ago). Defaults to 1 so
+    /// older saves (which had only z⁻¹) still load.
+    #[serde(default = "portal_depth_default")]
+    pub depth: usize,
+}
+
+fn portal_depth_default() -> usize {
+    1
 }
 
 /// The serializable form of a graph.
@@ -192,6 +200,7 @@ impl Graph {
                     writer: r.writer,
                     elem: r.ty.id.to_string(),
                     initial,
+                    depth: r.portal.depth(),
                 })
             })
             .collect();
@@ -225,7 +234,7 @@ impl GraphSpec {
                 .deserializer(elem)
                 .and_then(|de| de(&ps.initial))
                 .ok_or_else(|| BuildError::UnknownNodeType(format!("portal<{}>", ps.elem)))?;
-            let portal = crate::portal::Portal::new(ty.clone(), initial.clone());
+            let portal = crate::portal::Portal::with_depth(ty.clone(), initial.clone(), ps.depth);
             roles.insert(ps.reader, (k, true));
             roles.insert(ps.writer, (k, false));
             rebuilt.push((portal, ty, initial));

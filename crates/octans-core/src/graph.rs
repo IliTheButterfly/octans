@@ -283,7 +283,18 @@ impl Graph {
     /// Unlike raw portals, these pairs are recorded — introspectable ([`feedbacks`](Graph::feedbacks))
     /// and serialized through `GraphSpec` (when the element type has registered serde).
     pub fn add_feedback(&mut self, elem: TypeSpec, initial: Value) -> (NodeId, NodeId) {
-        let portal = self.add_portal(elem.clone(), initial.clone());
+        self.add_feedback_n(elem, initial, 1)
+    }
+
+    /// Like [`add_feedback`] but with a z⁻ⁿ delay (`depth` ticks; clamped to ≥ 1).
+    pub fn add_feedback_n(
+        &mut self,
+        elem: TypeSpec,
+        initial: Value,
+        depth: usize,
+    ) -> (NodeId, NodeId) {
+        let portal = Portal::with_depth(elem.clone(), initial.clone(), depth);
+        self.portals.push(portal.clone());
         let reader = self.add(portal.reader("value"));
         let writer = self.add(portal.writer("value"));
         self.feedback_recs.push(FeedbackRec {
@@ -370,6 +381,7 @@ impl Graph {
                     writer: r.writer,
                     elem: r.ty.id.to_string(),
                     initial,
+                    depth: r.portal.depth(),
                 })
             })
             .collect()

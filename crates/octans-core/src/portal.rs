@@ -14,12 +14,15 @@ use crate::context::Context;
 use crate::node::{Inputs, Node, Outputs, PortSpec};
 use crate::value::{TypeSpec, Value};
 use std::any::Any;
-use std::mem;
+use std::collections::VecDeque;
 use std::sync::{Arc, Mutex};
 
+/// A depth-`n` delay line: `ring.front()` is what a read sees this tick (written `n` ticks ago),
+/// `pending` is this tick's write. At the tick boundary the write enters the ring and the oldest
+/// value leaves — so `depth = 1` is the classic z⁻¹ (last tick), `depth = n` is z⁻ⁿ.
 struct Slots {
-    front: Value, // what a read sees this tick (written last tick)
-    back: Value,  // what a write stores this tick (read next tick)
+    ring: VecDeque<Value>,
+    pending: Value,
 }
 
 /// A cloneable handle to one temporal feedback slot. Clone to make matching reader/writer ends.
@@ -30,14 +33,27 @@ pub struct Portal {
 }
 
 impl Portal {
+    /// A z⁻¹ portal (reads last tick's write).
     pub fn new(ty: TypeSpec, initial: Value) -> Self {
+        Self::with_depth(ty, initial, 1)
+    }
+
+    /// A z⁻ⁿ portal: a read yields the value written `depth` ticks ago (`depth` clamped to ≥ 1).
+    pub fn with_depth(ty: TypeSpec, initial: Value, depth: usize) -> Self {
+        let depth = depth.max(1);
+        let ring = VecDeque::from(vec![initial.clone(); depth]);
         Self {
             ty,
             slots: Arc::new(Mutex::new(Slots {
-                front: initial.clone(),
-                back: initial,
+                ring,
+                pending: initial,
             })),
         }
+    }
+
+    /// This portal's delay depth (`n` in z⁻ⁿ).
+    pub fn depth(&self) -> usize {
+        self.slots.lock().unwrap().ring.len()
     }
 
     /// A source node yielding the previous tick's value on `out_port`.
@@ -65,8 +81,9 @@ impl Portal {
     /// boundary.
     pub(crate) fn swap(&self) {
         let mut guard = self.slots.lock().unwrap();
-        let s: &mut Slots = &mut guard; // one DerefMut, then disjoint field borrows
-        mem::swap(&mut s.front, &mut s.back);
+        let p = guard.pending.clone();
+        guard.ring.push_back(p);
+        guard.ring.pop_front(); // drop the value the reader just consumed (keeps length == depth)
     }
 }
 
@@ -93,7 +110,15 @@ impl Node for PortalRead {
         _inputs: &Inputs,
         outputs: &mut Outputs,
     ) {
-        let v = self.portal.slots.lock().unwrap().front.clone();
+        let v = self
+            .portal
+            .slots
+            .lock()
+            .unwrap()
+            .ring
+            .front()
+            .expect("portal ring is non-empty (depth >= 1)")
+            .clone();
         outputs.set_value(self.out_port, v);
     }
 }
@@ -122,6 +147,6 @@ impl Node for PortalWrite {
         _outputs: &mut Outputs,
     ) {
         let v = inputs.value(self.in_port).clone();
-        self.portal.slots.lock().unwrap().back = v;
+        self.portal.slots.lock().unwrap().pending = v;
     }
 }

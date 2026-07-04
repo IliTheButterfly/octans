@@ -143,6 +143,32 @@ fn boolean(op: &str, a: bool, b: bool) -> bool {
 }
 
 #[test]
+fn portal_zn_delays_by_n_ticks() {
+    // A z⁻² feedback: the reader yields the value the writer captured 2 ticks ago.
+    let mut reg = Registry::new();
+    register_primitives(&mut reg);
+    let mut g = Graph::new(reg);
+    let (reader, writer) = g.add_feedback_n(TypeSpec::scalar("octans.f64"), Value::new(100.0), 2);
+    let time = g.add(Time); // emits the (monotonic) tick as f64
+    g.connect(time, "value", writer, "value").unwrap();
+    let mut e = Mira::compile(&g).unwrap();
+    let read = |e: &mut Mira, g: &Graph| {
+        *e.run_tick(g)
+            .output(reader, "value")
+            .unwrap()
+            .downcast_ref::<f64>()
+            .unwrap()
+    };
+    let v: Vec<f64> = (0..4).map(|_| read(&mut e, &g)).collect();
+    assert_eq!(v[0], 100.0, "tick 0 reads the initial (nothing written 2 ago)");
+    assert_eq!(v[1], 100.0, "tick 1 still the initial");
+    assert!(
+        v[2] < v[3],
+        "from tick 2 on, the reader yields the delayed (advancing) Time values: {v:?}"
+    );
+}
+
+#[test]
 fn boolean_logic_ops() {
     assert!(boolean("and", true, true));
     assert!(!boolean("and", true, false));
