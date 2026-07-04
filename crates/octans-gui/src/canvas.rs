@@ -1510,7 +1510,21 @@ impl OctansApp {
                 self.iface_selected = false;
                 self.body_sel = None;
                 self.body_param_edit = None;
-                if ui.input(|i| i.modifiers.shift) {
+                let (mshift, mctrl) = ui.input(|i| (i.modifiers.shift, i.modifiers.command));
+                if mctrl && mshift {
+                    // Node Wrangler "Link to Viewer" (Ctrl+Shift+Click): one-click preview of any
+                    // node's output. Octans has no separate Viewer node, so pin the inline output
+                    // preview and open the inspector on it (repeat to unpin). The preview reserves
+                    // a strip, so relayout to grow the box.
+                    if !self.previewed.remove(&id.0) {
+                        self.previewed.insert(id.0);
+                    }
+                    self.selected = Some(id);
+                    self.sel_set.clear();
+                    self.sel_set.insert(id.0);
+                    self.show_right_panel = true;
+                    self.relayout();
+                } else if mshift {
                     if !self.sel_set.remove(&id.0) {
                         self.sel_set.insert(id.0);
                     }
