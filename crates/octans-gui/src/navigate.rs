@@ -439,6 +439,25 @@ impl OctansApp {
         self.recompile();
     }
 
+    /// Reorder a Group I/O port up/down (Blender lets you reorder sockets). Reorders the composite
+    /// node's ports to match; a no-op at the ends.
+    pub(crate) fn move_group_port(&mut self, node_id: usize, name: &str, up: bool) {
+        let mut ports = self.group_io_ports(node_id);
+        let Some(i) = ports.iter().position(|(n, _)| n == name) else {
+            return;
+        };
+        let j = if up {
+            i.checked_sub(1)
+        } else {
+            (i + 1 < ports.len()).then_some(i + 1)
+        };
+        let Some(j) = j else { return };
+        ports.swap(i, j);
+        self.set_group_io_ports(node_id, &ports);
+        self.mirror_loop_io(node_id);
+        self.recompile();
+    }
+
     /// Add a port to a Group I/O node (a new zone input/output). No-op on empty / duplicate name.
     pub(crate) fn add_group_port(&mut self, node_id: usize, name: &str, type_id: &str) {
         let name = name.trim();
@@ -586,6 +605,7 @@ impl OctansApp {
             Remove(String),
             Add(String, String),
             Retype(String, String),
+            Move(String, bool),
         }
         let mut op: Option<Op> = None;
         for (name, tyid) in &ports {
@@ -594,6 +614,12 @@ impl OctansApp {
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                     if ui.small_button("✕").on_hover_text("remove port").clicked() {
                         op = Some(Op::Remove(name.clone()));
+                    }
+                    if ui.small_button("▼").on_hover_text("move down").clicked() {
+                        op = Some(Op::Move(name.clone(), false));
+                    }
+                    if ui.small_button("▲").on_hover_text("move up").clicked() {
+                        op = Some(Op::Move(name.clone(), true));
                     }
                     // Editable port TYPE (was a static label).
                     let mut sel = tyid.clone();
@@ -673,6 +699,7 @@ impl OctansApp {
                 self.new_port_name.clear();
             }
             Some(Op::Retype(name, ty)) => self.retype_group_port(node_id, &name, &ty),
+            Some(Op::Move(name, up)) => self.move_group_port(node_id, &name, up),
             None => {}
         }
     }
@@ -1007,6 +1034,44 @@ mod iface_tests {
         assert!(has(&app, "extra"), "port added to the Group Input node");
         app.remove_group_port(gi.0, "extra");
         assert!(!has(&app, "extra"), "port removed again");
+    }
+
+    /// Group I/O ports can be reordered.
+    #[test]
+    fn group_io_ports_reorder() {
+        let mut app = OctansApp::from_scene(SceneKind::Loops);
+        let fib = fib_loop(&app);
+        app.enter_composite(fib.0);
+        let gi = app
+            .graph
+            .nodes()
+            .find(|(_, n)| n.node_type() == octans_core::GROUP_INPUT_TYPE)
+            .map(|(id, _)| id)
+            .unwrap();
+        app.add_group_port(gi.0, "a", "octans.f64");
+        app.add_group_port(gi.0, "b", "octans.f64");
+        let names = |app: &OctansApp| -> Vec<String> {
+            app.graph
+                .node(gi)
+                .unwrap()
+                .outputs()
+                .iter()
+                .map(|p| p.name.to_string())
+                .collect()
+        };
+        let before = names(&app);
+        let (ia, ib) = (
+            before.iter().position(|n| n == "a").unwrap(),
+            before.iter().position(|n| n == "b").unwrap(),
+        );
+        assert!(ia < ib, "a before b initially");
+        app.move_group_port(gi.0, "a", false); // move `a` down
+        let after = names(&app);
+        assert!(
+            after.iter().position(|n| n == "a").unwrap()
+                > after.iter().position(|n| n == "b").unwrap(),
+            "a moved after b: {after:?}"
+        );
     }
 
     /// The Group I/O port editor can change an existing port's TYPE.
