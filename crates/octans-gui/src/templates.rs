@@ -157,12 +157,8 @@ impl OctansApp {
         let Some((name, spec)) = self.templates.get(idx).cloned() else {
             return;
         };
-        let tpl = match GroupTemplate::from_spec(
-            &name,
-            spec,
-            self.node_registry.clone(),
-            self.graph.registry(),
-        ) {
+        let facs = self.lowering_factories();
+        let tpl = match GroupTemplate::from_spec(&name, spec, facs, self.graph.registry()) {
             Ok(t) => t,
             Err(e) => {
                 self.edit_error = Some(format!("{e:?}"));
@@ -230,12 +226,8 @@ impl OctansApp {
         else {
             return;
         };
-        let tpl = match GroupTemplate::from_spec(
-            &name,
-            spec,
-            self.node_registry.clone(),
-            self.graph.registry(),
-        ) {
+        let facs = self.lowering_factories();
+        let tpl = match GroupTemplate::from_spec(&name, spec, facs, self.graph.registry()) {
             Ok(t) => t,
             Err(e) => {
                 self.edit_error = Some(format!("can't ungroup: {e:?}"));
@@ -326,6 +318,16 @@ impl OctansApp {
     /// factories plus loop/map/strategy/branch_switch factories closing over the file's
     /// templates (their configs carry `branches` + `count`, baked in by `save_graph`). A factory
     /// with bad data panics — `load_graph` runs the build under `catch_unwind`.
+    /// The node factories used to LOWER a template body to a live graph — the plain serde factories
+    /// PLUS composite factories over the current template set, so a body containing a composite
+    /// (nested loop/group/switch/strategy) builds. Rebuilt from the live templates each call.
+    pub(crate) fn lowering_factories(&self) -> std::sync::Arc<octans_core::NodeRegistry> {
+        std::sync::Arc::new(Self::composite_factories(
+            &self.templates,
+            self.node_registry.clone(),
+        ))
+    }
+
     pub(crate) fn composite_factories(
         templates: &[(String, octans_core::BodySpec)],
         base: std::sync::Arc<octans_core::NodeRegistry>,
@@ -348,7 +350,10 @@ impl OctansApp {
                 .iter()
                 .find(|(t, _)| t == name)
                 .unwrap_or_else(|| panic!("composite references missing template `{name}`"));
-            GroupTemplate::from_spec(n, s.clone(), base.clone(), &fresh_registry())
+            // Lower a branch template through a composite-AWARE registry (not the plain `base`), so
+            // a body may itself contain composites — nested loops/groups recurse to any depth.
+            let facs = Arc::new(crate::OctansApp::composite_factories(tpls, base.clone()));
+            GroupTemplate::from_spec(n, s.clone(), facs, &fresh_registry())
                 .unwrap_or_else(|e| panic!("template `{name}` no longer lowers: {e:?}"))
         }
         fn cfg_branches(cfg: &serde_json::Value) -> Vec<String> {
@@ -673,16 +678,10 @@ impl OctansApp {
     /// for switches, one for loops/maps/groups. You then double-click/Tab in and add nodes
     /// directly; no template to create or pick. This is how containers exist on the fly.
     pub fn add_blank_zone(&mut self, kind: &str) {
-        // A body is stored as a plain BodySpec (nodes + edges); a nested composite there would
-        // serialize a null config and be dropped on the next rebuild — silent data loss. Refuse
-        // it until nested composites are representable, rather than let work vanish on exit.
-        if !self.edit_stack.is_empty() {
-            self.edit_error = Some(
-                "nested groups/loops aren't supported yet — build this composite at the top level"
-                    .into(),
-            );
-            return;
-        }
+        // Nested composites ARE representable now: a composite node in a body serializes its
+        // `{branches, count}` config (graph_to_body), the branch templates live in the global set,
+        // and every lowering path uses composite-aware factories — so a loop/group/switch can be
+        // built inside another composite's body and survives exit + re-entry.
         match kind {
             // Switches: each case is its OWN body so editing one never touches the others.
             "branch_switch" => {
@@ -711,13 +710,8 @@ impl OctansApp {
         count: usize,
     ) -> Option<Box<dyn Node>> {
         let (name, spec) = self.templates.iter().find(|(n, _)| n == template)?;
-        let tpl = GroupTemplate::from_spec(
-            name,
-            spec.clone(),
-            self.node_registry.clone(),
-            self.graph.registry(),
-        )
-        .ok()?;
+        let facs = self.lowering_factories();
+        let tpl = GroupTemplate::from_spec(name, spec.clone(), facs, self.graph.registry()).ok()?;
         std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| -> Option<Box<dyn Node>> {
             match kind {
                 "map" => Some(Box::new(Map::group(&tpl))),
@@ -749,18 +743,14 @@ impl OctansApp {
         fn leak(s: &str) -> &'static str {
             Box::leak(s.to_string().into_boxed_str())
         }
+        let facs = self.lowering_factories();
         let mut tpls = Vec::new();
         for name in names {
             let (n, spec) = self.templates.iter().find(|(t, _)| t == name)?;
             tpls.push((
                 leak(n),
-                GroupTemplate::from_spec(
-                    n,
-                    spec.clone(),
-                    self.node_registry.clone(),
-                    self.graph.registry(),
-                )
-                .ok()?,
+                GroupTemplate::from_spec(n, spec.clone(), facs.clone(), self.graph.registry())
+                    .ok()?,
             ));
         }
         std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
@@ -786,18 +776,14 @@ impl OctansApp {
         fn leak(s: &str) -> &'static str {
             Box::leak(s.to_string().into_boxed_str())
         }
+        let facs = self.lowering_factories();
         let mut tpls = Vec::new();
         for name in names {
             let (n, spec) = self.templates.iter().find(|(t, _)| t == name)?;
             tpls.push((
                 leak(n),
-                GroupTemplate::from_spec(
-                    n,
-                    spec.clone(),
-                    self.node_registry.clone(),
-                    self.graph.registry(),
-                )
-                .ok()?,
+                GroupTemplate::from_spec(n, spec.clone(), facs.clone(), self.graph.registry())
+                    .ok()?,
             ));
         }
         std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
@@ -818,18 +804,14 @@ impl OctansApp {
         if names.len() != 2 {
             return None;
         }
+        let facs = self.lowering_factories();
         let mut tpls = Vec::new();
         for name in names {
             let (n, spec) = self.templates.iter().find(|(t, _)| t == name)?;
             tpls.push((
                 leak(n),
-                GroupTemplate::from_spec(
-                    n,
-                    spec.clone(),
-                    self.node_registry.clone(),
-                    self.graph.registry(),
-                )
-                .ok()?,
+                GroupTemplate::from_spec(n, spec.clone(), facs.clone(), self.graph.registry())
+                    .ok()?,
             ));
         }
         std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {

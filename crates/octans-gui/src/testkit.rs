@@ -1061,27 +1061,73 @@ mod tests {
         );
     }
 
-    /// Nested composites can't round-trip through a plain BodySpec yet, so placing one inside a
-    /// body is REFUSED (rather than silently lost on exit). Documents the guard; flip to "survives"
-    /// when nested composites become representable.
+    /// A composite placed inside another composite's body now SURVIVES exit + re-entry (was refused
+    /// as un-representable). The nested loop's metadata round-trips through the parent BodySpec.
     #[test]
-    fn nested_group_is_refused_not_lost() {
+    fn nested_composite_survives_exit_and_reentry() {
         let mut h = Harness::new(SceneKind::Blank);
         h.app.add_blank_zone("group");
         let outer = *h.app.composite_branches.keys().next().unwrap();
         h.app.enter_composite(outer);
         let before = live_nodes(&h);
-        h.app.add_blank_zone("group"); // attempt to nest
-        assert_eq!(live_nodes(&h), before, "nesting was refused (no node added)");
-        assert!(
-            h.app.edit_error.as_deref().is_some_and(|e| e.contains("nested")),
-            "a clear warning was shown: {:?}",
-            h.app.edit_error
-        );
-        // and exiting doesn't lose the (unchanged) body
+        h.app.add_blank_zone("loop"); // nest a loop inside the group's body
+        assert!(h.app.edit_error.is_none(), "nesting allowed: {:?}", h.app.edit_error);
+        assert_eq!(live_nodes(&h), before + 1, "the nested loop node was added");
+        // it's registered as a composite you can enter
+        let nested = h
+            .app
+            .graph
+            .nodes()
+            .find(|(_, n)| n.node_type() == "octans.core.loop")
+            .map(|(id, _)| id.0)
+            .expect("a nested loop node exists");
+        assert_eq!(h.app.composite_branches.get(&nested).map(|i| i.kind.as_str()), Some("loop"));
+        // exit to the top and back in — the nested loop is still there
         h.app.pop_level();
+        assert!(h.app.compile_error.is_none(), "top graph compiles with a nested composite");
         h.app.enter_composite(outer);
-        assert_eq!(live_nodes(&h), before, "body intact after exit + re-entry");
+        assert_eq!(
+            live_nodes(&h),
+            before + 1,
+            "the nested loop survived exit + re-entry (was total data loss before)"
+        );
+        assert!(
+            h.app
+                .graph
+                .nodes()
+                .any(|(_, n)| n.node_type() == "octans.core.loop"),
+            "nested loop node present after re-entry"
+        );
+    }
+
+    /// You can descend TWO levels: enter the outer composite, enter the nested one, edit it, and it
+    /// all round-trips (exercises the recursive lowering factories).
+    #[test]
+    fn nested_composite_is_enterable_and_edits_persist() {
+        let mut h = Harness::new(SceneKind::Blank);
+        h.app.add_blank_zone("group");
+        let outer = *h.app.composite_branches.keys().next().unwrap();
+        h.app.enter_composite(outer);
+        h.app.add_blank_zone("loop");
+        let nested = h
+            .app
+            .graph
+            .nodes()
+            .find(|(_, n)| n.node_type() == "octans.core.loop")
+            .map(|(id, _)| id.0)
+            .unwrap();
+        // descend into the nested loop and add a node in its body
+        h.app.enter_composite(nested);
+        assert_eq!(h.app.edit_stack.len(), 2, "two levels deep");
+        assert!(h.app.edit_error.is_none(), "{:?}", h.app.edit_error);
+        let inner_before = live_nodes(&h);
+        h.app.add_node_from_catalog("octans.math.value").unwrap();
+        assert_eq!(live_nodes(&h), inner_before + 1);
+        // climb all the way out — nothing panics and the top graph still compiles
+        h.app.pop_level();
+        h.app.pop_level();
+        assert!(h.app.edit_stack.is_empty(), "back at the top");
+        assert!(h.app.compile_error.is_none(), "compiles with a 2-deep nesting");
     }
 
     #[test]

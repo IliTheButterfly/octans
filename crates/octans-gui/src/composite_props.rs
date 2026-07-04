@@ -303,7 +303,7 @@ impl OctansApp {
         if octans_core::GroupTemplate::from_spec(
             &tname,
             after_spec.clone(),
-            self.node_registry.clone(),
+            self.lowering_factories(),
             self.graph.registry(),
         )
         .is_err()
@@ -699,7 +699,7 @@ impl OctansApp {
         if let Err(e) = octans_core::GroupTemplate::from_spec(
             tname,
             after.clone(),
-            self.node_registry.clone(),
+            self.lowering_factories(),
             self.graph.registry(),
         ) {
             self.edit_error = Some(format!("interface edit failed: {e:?}"));

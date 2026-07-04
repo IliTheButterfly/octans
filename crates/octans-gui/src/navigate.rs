@@ -82,7 +82,50 @@ impl OctansApp {
             defaults: spec.defaults.clone(),
             portals: spec.portals.clone(),
         };
-        gspec.build(Self::body_registry(), &self.node_registry).ok()
+        // Composite-aware factories so a body may itself contain composites (nested loops/groups).
+        // Their configs carry `{branches, count}`; the branch templates live in the global set.
+        // catch_unwind: a missing/incompatible nested template must surface, not crash.
+        let facs = self.lowering_factories();
+        std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            gspec.build(Self::body_registry(), &facs).ok()
+        }))
+        .ok()
+        .flatten()
+    }
+
+    /// Reconstruct the composite metadata (`composite_branches`) for a body's composite nodes from
+    /// their `{branches, count}` configs — so, once inside the body, a nested composite renders as
+    /// a container and can be entered. Keyed by the child graph's node index (== spec node index).
+    fn composite_branches_from_spec(&self, spec: &BodySpec) -> HashMap<usize, CompositeInfo> {
+        let mut m = HashMap::new();
+        for (i, n) in spec.nodes.iter().enumerate() {
+            let kind = match n.type_id.as_str() {
+                "octans.core.loop" => "loop",
+                "octans.core.map" => "map",
+                "octans.core.group" => "group",
+                "octans.core.branch_switch" => "branch_switch",
+                "octans.core.bool_switch" => "bool_switch",
+                "octans.core.strategy" => "strategy",
+                _ => continue,
+            };
+            let branches: Vec<String> =
+                serde_json::from_value(n.config.get("branches").cloned().unwrap_or_default())
+                    .unwrap_or_default();
+            if branches.is_empty() {
+                continue;
+            }
+            let count = n.config.get("count").and_then(|v| v.as_u64()).unwrap_or(0) as usize;
+            m.insert(
+                i,
+                CompositeInfo {
+                    kind: kind.to_string(),
+                    branches,
+                    count,
+                    labels: Vec::new(),
+                },
+            );
+        }
+        m
     }
 
     /// Enter (Tab into) the composite node `id`: swap the document to its selected branch's body.
@@ -148,6 +191,8 @@ impl OctansApp {
             redo_stack: std::mem::take(&mut self.redo_stack),
         };
         self.edit_stack.push(level);
+        // Reconstruct the child body's composite metadata so nested composites render + open.
+        self.composite_branches = self.composite_branches_from_spec(&spec);
         self.body_cache.clear();
         self.containers.clear();
         self.reset_nav_transient();
@@ -170,9 +215,18 @@ impl OctansApp {
                 continue;
             }
             remap.insert(id.0, nodes.len());
+            // A composite node's `to_json` is null — bake in what rebuilds it (its branch template
+            // names + loop count), so a nested composite survives capture instead of vanishing.
+            let config = match self.composite_branches.get(&id.0) {
+                Some(info) => serde_json::json!({
+                    "branches": info.branches,
+                    "count": info.count,
+                }),
+                None => node.to_json(),
+            };
             nodes.push(NodeSpec {
                 type_id: node.node_type().to_string(),
-                config: node.to_json(),
+                config,
             });
         }
         let edges: Vec<EdgeSpec> = self
