@@ -205,8 +205,22 @@ impl OctansApp {
 
         let shift = ui.input(|i| i.modifiers.shift);
         let ctrl = ui.input(|i| i.modifiers.command);
+        let alt = ui.input(|i| i.modifiers.alt);
         let rmb_down = ui.input(|i| i.pointer.secondary_down());
         let lmb_down = ui.input(|i| i.pointer.primary_down());
+        let cursor_world = resp
+            .hover_pos()
+            .or_else(|| ui.input(|i| i.pointer.hover_pos()))
+            .map(|p| ((p - origin - self.camera.pan) / self.camera.zoom).to_pos2());
+
+        // Node Wrangler lazy-connect: Alt+RMB drag from one node to another auto-wires them (no
+        // aiming at sockets). Record the source node on press; the release is resolved at frame
+        // end (once we know the node under the cursor), drawing a guide line meanwhile.
+        if alt && rmb_down && self.lazy_connect.is_none() {
+            self.lazy_connect = cursor_world.and_then(|w| self.node_at_world(w));
+        }
+        let resolve_lazy = self.lazy_connect.is_some() && !(alt && rmb_down);
+
         // Knife: Ctrl+RMB drag, OR press K then left-drag (K arms a knife stroke, Blender-style).
         // Accumulate the stroke here; it's drawn + resolved (cutting crossed wires) at frame end.
         let knifing = (ctrl && rmb_down) || (self.knife_arm && lmb_down);
@@ -287,7 +301,8 @@ impl OctansApp {
         // Shift+A (Blender's add menu) over the canvas, or right-click empty space: open the
         // searchable add-menu at the cursor; the node lands where you clicked.
         let shift_a = ui.input(|i| i.modifiers.shift && i.key_pressed(egui::Key::A));
-        if (resp.secondary_clicked() && !ctrl) || (resp.hovered() && shift_a) {
+        // (Ctrl+RMB is the knife, Alt+RMB is lazy-connect — neither opens the add menu.)
+        if (resp.secondary_clicked() && !ctrl && !alt) || (resp.hovered() && shift_a) {
             if let Some(ptr) = resp
                 .hover_pos()
                 .or_else(|| ui.input(|i| i.pointer.hover_pos()))
@@ -1818,6 +1833,30 @@ impl OctansApp {
         }
         if let Some((tnode, tport)) = disconnect {
             self.disconnect_edit(tnode, &tport);
+        }
+
+        // Lazy-connect (Alt+RMB): draw a guide from the source node to the cursor while dragging;
+        // on release, wire the source to whatever node is under the cursor.
+        if let Some(src) = self.lazy_connect {
+            if let Some(sr) = self.layout.rects.get(src) {
+                let from = cam.to_screen_rect(*sr, origin).center();
+                if let Some(cur) = resp
+                    .hover_pos()
+                    .or_else(|| ui.input(|i| i.pointer.hover_pos()))
+                {
+                    painter.line_segment(
+                        [from, cur],
+                        Stroke::new(2.0, Color32::from_rgb(120, 210, 240)),
+                    );
+                }
+            }
+            if resolve_lazy {
+                let target = cursor_world.and_then(|w| self.node_at_world(w));
+                self.lazy_connect = None;
+                if let Some(tgt) = target {
+                    self.lazy_connect_nodes(src, tgt);
+                }
+            }
         }
 
         // Knife stroke: draw it as a bright dashed slash (discoverable), and on release sever every

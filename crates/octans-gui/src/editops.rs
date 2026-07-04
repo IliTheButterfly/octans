@@ -98,6 +98,49 @@ impl OctansApp {
         self.selected = None;
     }
 
+    /// The topmost live node whose box contains this world point (for gesture hit-testing).
+    pub(crate) fn node_at_world(&self, w: eframe::egui::Pos2) -> Option<usize> {
+        self.view
+            .nodes
+            .iter()
+            .rev()
+            .find(|vn| {
+                !vn.dead && self.layout.rects.get(vn.id.0).is_some_and(|r| r.contains(w))
+            })
+            .map(|vn| vn.id.0)
+    }
+
+    /// Wire node `a` to node `b` on their first type-compatible (output, free input) pair. Returns
+    /// whether a wire was made. The shared core of F make-links and Alt+RMB lazy-connect.
+    pub(crate) fn connect_first_compatible(&mut self, a: NodeId, b: NodeId) -> bool {
+        let outs = self.graph.node(a).map(|n| n.outputs()).unwrap_or_default();
+        let ins = self.graph.node(b).map(|n| n.inputs()).unwrap_or_default();
+        for o in &outs {
+            for i in &ins {
+                if self.graph.edges().any(|e| e.to == b && e.to_port == i.name) {
+                    continue; // input already fed
+                }
+                if self.graph.can_connect(a, o.name, b, i.name).is_ok() {
+                    let (op, ip) = (o.name.to_string(), i.name.to_string());
+                    return self.try_connect(a, &op, b, &ip);
+                }
+            }
+        }
+        false
+    }
+
+    /// Node Wrangler lazy-connect: wire two nodes, trying `a→b` then `b→a` so drag direction
+    /// doesn't matter. Records `edit_error` if nothing compatible.
+    pub(crate) fn lazy_connect_nodes(&mut self, a: usize, b: usize) {
+        if a == b {
+            return;
+        }
+        let (a, b) = (NodeId(a), NodeId(b));
+        if !self.connect_first_compatible(a, b) && !self.connect_first_compatible(b, a) {
+            self.edit_error = Some("no type-compatible ports between those nodes".into());
+        }
+    }
+
     /// Begin a keyboard grab (Blender's G): the current selection starts following the cursor.
     /// No-op with an empty selection. The move is applied/committed per frame in `tick_grab`.
     pub(crate) fn begin_grab(&mut self) {
@@ -503,6 +546,23 @@ mod tests {
         assert!(
             app.graph.has_edge(cam, "frame", thr, "image"),
             "{:?}",
+            app.edit_error
+        );
+    }
+
+    /// Alt+RMB lazy-connect wires two nodes regardless of drag direction: dragging the threshold
+    /// onto the camera still makes cam.frame → threshold.image.
+    #[test]
+    fn lazy_connect_is_direction_agnostic() {
+        let mut app = OctansApp::from_scene(SceneKind::Diagnostics);
+        let cam = NodeId(0);
+        let thr = app.add_node_from_catalog("octans.std.threshold").unwrap();
+        // "backwards" order: source=threshold, target=camera — camera takes no input, so it
+        // falls back to camera→threshold.
+        app.lazy_connect_nodes(thr.0, cam.0);
+        assert!(
+            app.graph.has_edge(cam, "frame", thr, "image"),
+            "wired regardless of drag direction: {:?}",
             app.edit_error
         );
     }

@@ -400,6 +400,9 @@ pub struct OctansApp {
     /// compatible-socket highlighting (Blender greys the sockets you can't drop on). Set when a
     /// pin drag starts, cleared when it stops.
     pub(crate) drag_src: Option<(NodeId, String, bool)>,
+    /// Node Wrangler "lazy connect": the source node of an Alt+RMB drag. On release over another
+    /// node their first type-compatible ports auto-wire (no need to aim at the sockets).
+    pub(crate) lazy_connect: Option<usize>,
 }
 
 /// A moving node during a grab: `(id, its manual_pos before the grab, its start top-left)`.
@@ -550,6 +553,7 @@ impl OctansApp {
             move_mode: None,
             rename_active: None,
             drag_src: None,
+            lazy_connect: None,
         }
     }
 
