@@ -368,6 +368,94 @@ impl BoolValue {
     }
 }
 
+// Constant sources for the remaining primitive types (f64/i64/bool already have Float/Int/Bool
+// Value). Each stores a WIDE field (i64/f64) edited on the node and clamped to the target type on
+// output — so the serde factory (which `.expect()`s) can never see an out-of-range config. These
+// are hand-written per type: the `#[node(id = …)]` proc-macro can't read its id through a
+// `macro_rules` metavariable (it comes out empty), so a stamping macro doesn't work here.
+
+/// A constant `u8` (clamped to 0..=255 on output).
+#[derive(Serialize, Deserialize, NodeParams)]
+pub struct U8Value {
+    /// The emitted value.
+    #[param(min = 0, max = 255)]
+    pub value: i64,
+}
+#[node(id = "octans.value.u8", out = "value", serde, params)]
+impl U8Value {
+    fn process(&self) -> u8 {
+        self.value.clamp(0, 255) as u8
+    }
+}
+
+/// A constant `u16` (clamped to 0..=65535 on output).
+#[derive(Serialize, Deserialize, NodeParams)]
+pub struct U16Value {
+    /// The emitted value.
+    #[param(min = 0, max = 65535)]
+    pub value: i64,
+}
+#[node(id = "octans.value.u16", out = "value", serde, params)]
+impl U16Value {
+    fn process(&self) -> u16 {
+        self.value.clamp(0, 65535) as u16
+    }
+}
+
+/// A constant `u32` (clamped to 0..=4294967295 on output).
+#[derive(Serialize, Deserialize, NodeParams)]
+pub struct U32Value {
+    /// The emitted value.
+    #[param(min = 0, max = 4294967295)]
+    pub value: i64,
+}
+#[node(id = "octans.value.u32", out = "value", serde, params)]
+impl U32Value {
+    fn process(&self) -> u32 {
+        self.value.clamp(0, 4294967295) as u32
+    }
+}
+
+/// A constant `u64` (clamped to a non-negative i64 range on output; on-node editing is i64-wide).
+#[derive(Serialize, Deserialize, NodeParams)]
+pub struct U64Value {
+    /// The emitted value.
+    #[param(min = 0, max = 9223372036854775807)]
+    pub value: i64,
+}
+#[node(id = "octans.value.u64", out = "value", serde, params)]
+impl U64Value {
+    fn process(&self) -> u64 {
+        self.value.max(0) as u64
+    }
+}
+
+/// A constant `i32` (stored wide, clamped to i32 range on output).
+#[derive(Serialize, Deserialize, NodeParams)]
+pub struct I32Value {
+    /// The emitted value.
+    pub value: i64,
+}
+#[node(id = "octans.value.i32", out = "value", serde, params)]
+impl I32Value {
+    fn process(&self) -> i32 {
+        self.value.clamp(i32::MIN as i64, i32::MAX as i64) as i32
+    }
+}
+
+/// A constant `f32`.
+#[derive(Serialize, Deserialize, NodeParams)]
+pub struct F32Value {
+    /// The emitted value.
+    pub value: f64,
+}
+#[node(id = "octans.value.f32", out = "value", serde, params)]
+impl F32Value {
+    fn process(&self) -> f32 {
+        self.value as f32
+    }
+}
+
 /// The current tick as a scalar — the scene-time source for animating anything.
 #[derive(Serialize, Deserialize)]
 pub struct Time;
@@ -538,6 +626,12 @@ pub fn register_math_factories(reg: &mut NodeRegistry) {
     reg.register_serde::<FloatValue>("octans.math.value");
     reg.register_serde::<IntValue>("octans.math.integer");
     reg.register_serde::<BoolValue>("octans.logic.bool_value");
+    reg.register_serde::<F32Value>("octans.value.f32");
+    reg.register_serde::<I32Value>("octans.value.i32");
+    reg.register_serde::<U8Value>("octans.value.u8");
+    reg.register_serde::<U16Value>("octans.value.u16");
+    reg.register_serde::<U32Value>("octans.value.u32");
+    reg.register_serde::<U64Value>("octans.value.u64");
     reg.register_serde::<Time>("octans.math.time");
     reg.register_serde::<WhiteNoise>("octans.math.white_noise");
     reg.register_serde::<Clamp>("octans.math.clamp");
@@ -560,6 +654,12 @@ pub fn register_math_catalog(cat: &mut Catalog) {
     cat.add(|| FloatValue { value: 0.0 });
     cat.add(|| IntValue { value: 0 });
     cat.add(|| BoolValue { value: false });
+    cat.add(|| F32Value { value: 0.0 });
+    cat.add(|| I32Value { value: 0 });
+    cat.add(|| U8Value { value: 0 });
+    cat.add(|| U16Value { value: 0 });
+    cat.add(|| U32Value { value: 0 });
+    cat.add(|| U64Value { value: 0 });
     cat.add(|| Time);
     cat.add(|| WhiteNoise { seed: 0 });
     cat.add(|| Clamp);

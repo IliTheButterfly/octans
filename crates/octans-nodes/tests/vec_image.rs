@@ -84,6 +84,26 @@ fn combine_separate_round_trip_and_reduce() {
 }
 
 #[test]
+fn typed_value_nodes_emit_and_clamp() {
+    let mut reg = Registry::new();
+    register_primitives(&mut reg);
+    let mut g = Graph::new(reg);
+    let u8n = g.add(U8Value { value: 300 }); // over-range → clamps to 255
+    let u32n = g.add(U32Value { value: 70000 });
+    let i32n = g.add(I32Value { value: -5 });
+    let f32n = g.add(F32Value { value: 1.5 });
+    let mut e = Mira::compile(&g).unwrap();
+    let t = e.run_tick(&g);
+    assert_eq!(t.output(u8n, "value").unwrap().downcast_ref::<u8>(), Some(&255));
+    assert_eq!(
+        t.output(u32n, "value").unwrap().downcast_ref::<u32>(),
+        Some(&70000)
+    );
+    assert_eq!(t.output(i32n, "value").unwrap().downcast_ref::<i32>(), Some(&-5));
+    assert_eq!(t.output(f32n, "value").unwrap().downcast_ref::<f32>(), Some(&1.5));
+}
+
+#[test]
 fn image_ops_pipeline() {
     let mut reg = Registry::new();
     register_primitives(&mut reg);

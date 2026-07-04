@@ -550,6 +550,35 @@ mod tests {
         );
     }
 
+    /// Value/constant nodes exist and are constructible for the scalar primitives, but not for
+    /// large types like images.
+    #[test]
+    fn value_nodes_cover_scalars_but_not_images() {
+        let mut app = OctansApp::from_scene(SceneKind::Diagnostics);
+        for id in [
+            "octans.value.u8",
+            "octans.value.u16",
+            "octans.value.u32",
+            "octans.value.u64",
+            "octans.value.i32",
+            "octans.value.f32",
+            "octans.math.value",   // f64
+            "octans.math.integer", // i64
+            "octans.logic.bool_value",
+        ] {
+            assert!(app.catalog.get(id).is_some(), "{id} is in the catalog");
+            assert!(
+                app.add_node_from_catalog(id).is_some(),
+                "{id} is constructible"
+            );
+        }
+        // No constant node for the big image type.
+        assert!(
+            app.catalog.get("octans.value.image").is_none(),
+            "images aren't constructible as a constant"
+        );
+    }
+
     /// Smart-add: the catalog exposes Math's `op` options, and add_node_preset builds a Math node
     /// already in that mode (so searching "sin" adds a unary Math(sin)).
     #[test]
