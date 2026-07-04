@@ -145,6 +145,12 @@ pub enum EditAction {
         edges: Vec<EdgeRec>,
         pos: Option<(f32, f32)>,
     },
+    /// An annotation frame (Ctrl+J) created around a set of members. Forward adds it to
+    /// `group_frames`; undo removes it. Frames are view-only (no engine effect).
+    AddFrame {
+        name: String,
+        members: Vec<usize>,
+    },
 }
 
 impl OctansApp {
@@ -160,13 +166,34 @@ impl OctansApp {
         self.catalog.make(type_id)
     }
 
-    /// Record a fresh edit: pushes onto the undo stack and invalidates the redo stack.
+    /// Record a fresh edit: pushes onto the undo stack and invalidates the redo stack. While a
+    /// [`batched`](Self::batched) block is open, the edit is buffered into it instead (so the whole
+    /// block collapses to one `Compound` undo).
     pub(crate) fn push_edit(&mut self, a: EditAction) {
+        if let Some(batch) = self.edit_batch.as_mut() {
+            batch.push(a);
+            return;
+        }
         self.undo_stack.push(a);
         if self.undo_stack.len() > 200 {
             self.undo_stack.remove(0);
         }
         self.redo_stack.clear();
+    }
+
+    /// Run `f`, coalescing every edit it records into a single `Compound` undo step. Nesting is
+    /// supported (an inner batch flattens into the outer one). A no-op batch records nothing.
+    pub(crate) fn batched(&mut self, f: impl FnOnce(&mut Self)) {
+        let outer = self.edit_batch.take();
+        self.edit_batch = Some(Vec::new());
+        f(self);
+        let batch = self.edit_batch.take().unwrap_or_default();
+        self.edit_batch = outer;
+        match batch.len() {
+            0 => {}
+            1 => self.push_edit(batch.into_iter().next().unwrap()),
+            _ => self.push_edit(EditAction::Compound(batch)),
+        }
     }
 
     pub fn undo(&mut self) {
@@ -535,6 +562,13 @@ impl OctansApp {
                             self.manual_pos.insert(*id, egui::pos2(*x, *y));
                         }
                     }
+                }
+            }
+            EditAction::AddFrame { name, members } => {
+                if forward {
+                    self.group_frames.push((name.clone(), members.clone()));
+                } else {
+                    self.group_frames.retain(|(n, _)| n != name);
                 }
             }
         }

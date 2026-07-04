@@ -40,30 +40,162 @@ impl OctansApp {
                 .unwrap_or(std::cmp::Ordering::Equal)
                 .then(a.cmp(&b))
         });
+        // Each successful pair records its own Connect; batch them into ONE undo step (Blender's
+        // F is a single operation, so a single Ctrl+Z should undo the whole thing).
         let mut made = 0;
-        for pair in ids.windows(2) {
-            let (a, b) = (NodeId(pair[0]), NodeId(pair[1]));
-            let outs = self.graph.node(a).map(|n| n.outputs()).unwrap_or_default();
-            let ins = self.graph.node(b).map(|n| n.inputs()).unwrap_or_default();
-            'pair: for o in &outs {
-                for i in &ins {
-                    // skip inputs already wired
-                    if self.graph.edges().any(|e| e.to == b && e.to_port == i.name) {
-                        continue;
-                    }
-                    if self.graph.can_connect(a, o.name, b, i.name).is_ok() {
-                        let (op, ip) = (o.name.to_string(), i.name.to_string());
-                        if self.try_connect(a, &op, b, &ip) {
-                            made += 1;
-                            break 'pair;
+        self.batched(|app| {
+            for pair in ids.windows(2) {
+                let (a, b) = (NodeId(pair[0]), NodeId(pair[1]));
+                let outs = app.graph.node(a).map(|n| n.outputs()).unwrap_or_default();
+                let ins = app.graph.node(b).map(|n| n.inputs()).unwrap_or_default();
+                'pair: for o in &outs {
+                    for i in &ins {
+                        // skip inputs already wired
+                        if app.graph.edges().any(|e| e.to == b && e.to_port == i.name) {
+                            continue;
+                        }
+                        if app.graph.can_connect(a, o.name, b, i.name).is_ok() {
+                            let (op, ip) = (o.name.to_string(), i.name.to_string());
+                            if app.try_connect(a, &op, b, &ip) {
+                                made += 1;
+                                break 'pair;
+                            }
                         }
                     }
                 }
             }
-        }
+        });
         if made == 0 {
             self.edit_error = Some("no type-compatible ports among the selection".into());
         }
+    }
+
+    /// Delete the whole selection (Blender's X/Delete over multiple nodes) as ONE undo step.
+    /// Snapshots the ids first (deletion mutates the graph and can tombstone feedback partners),
+    /// then skips anything already gone. Group I/O nodes are refused inside `delete_node`.
+    pub(crate) fn delete_selection(&mut self) {
+        let ids = self.selection_ids();
+        if ids.is_empty() {
+            if let Some(sel) = self.selected {
+                self.delete_node(sel);
+            }
+            return;
+        }
+        self.batched(|app| {
+            for id in ids {
+                // A feedback partner or an already-deleted node may be gone by now.
+                let alive = app
+                    .graph
+                    .node(NodeId(id))
+                    .map(|n| n.node_type() != octans_core::TOMBSTONE_TYPE)
+                    .unwrap_or(false);
+                if alive {
+                    app.delete_node(NodeId(id));
+                }
+            }
+        });
+        self.sel_set.clear();
+        self.selected = None;
+    }
+
+    /// Begin a keyboard grab (Blender's G): the current selection starts following the cursor.
+    /// No-op with an empty selection. The move is applied/committed per frame in `tick_grab`.
+    pub(crate) fn begin_grab(&mut self) {
+        let ids = self.selection_ids();
+        let members: Vec<crate::GrabMember> = ids
+            .iter()
+            .filter_map(|&id| {
+                let start = self.layout.rects.get(id)?.min;
+                Some((id, self.manual_pos.get(&id).map(|p| (p.x, p.y)), start))
+            })
+            .collect();
+        if members.is_empty() {
+            return;
+        }
+        self.move_mode = Some(crate::MoveMode {
+            origin: self.last_cursor_world,
+            members,
+            axis: None,
+        });
+    }
+
+    /// Blender's Ctrl+X (dissolve): delete each selected node but heal its through-wire — reconnect
+    /// its first upstream feeder to every type-compatible downstream consumer before removing it.
+    /// One `Compound` undo. Nodes with no bridgeable feeder just get deleted.
+    pub(crate) fn dissolve_selection(&mut self) {
+        let ids = self.selection_ids();
+        if ids.is_empty() {
+            if let Some(sel) = self.selected {
+                self.delete_node(sel);
+            }
+            return;
+        }
+        self.batched(|app| {
+            for id in ids {
+                let n = NodeId(id);
+                let gone = app
+                    .graph
+                    .node(n)
+                    .map(|x| x.node_type() == octans_core::TOMBSTONE_TYPE)
+                    .unwrap_or(true);
+                if gone {
+                    continue;
+                }
+                // First upstream feeder into this node, then every downstream consumer of it.
+                let src = app
+                    .graph
+                    .edges()
+                    .find(|e| e.to == n)
+                    .map(|e| (e.from, e.from_port.to_string()));
+                if let Some((sf, sp)) = src {
+                    let outs: Vec<(NodeId, String)> = app
+                        .graph
+                        .edges()
+                        .filter(|e| e.from == n)
+                        .map(|e| (e.to, e.to_port.to_string()))
+                        .collect();
+                    for (tn, tp) in outs {
+                        if app.graph.can_connect(sf, &sp, tn, &tp).is_ok() {
+                            app.try_connect(sf, &sp, tn, &tp);
+                        }
+                    }
+                }
+                app.delete_node(n);
+            }
+        });
+        self.sel_set.clear();
+        self.selected = None;
+    }
+
+    /// Blender's L: grow the selection to the whole connected island(s) of the current seeds —
+    /// flood-fill across edges in BOTH directions. Seeds are the current selection (or nothing).
+    pub(crate) fn select_linked(&mut self) {
+        let seeds = self.selection_ids();
+        if seeds.is_empty() {
+            self.edit_error = Some("select a node first, then L to grow to its island".into());
+            return;
+        }
+        // adjacency both ways
+        let mut stack: Vec<usize> = seeds;
+        let mut seen: std::collections::HashSet<usize> = stack.iter().copied().collect();
+        while let Some(n) = stack.pop() {
+            for e in self.graph.edges() {
+                let hit = if e.from.0 == n {
+                    Some(e.to.0)
+                } else if e.to.0 == n {
+                    Some(e.from.0)
+                } else {
+                    None
+                };
+                if let Some(m) = hit {
+                    if seen.insert(m) {
+                        stack.push(m);
+                    }
+                }
+            }
+        }
+        self.sel_set = seen;
+        self.selected = None;
     }
 
     /// Copy the selected subgraph (nodes + internal edges) to the clipboard.
@@ -305,7 +437,11 @@ impl OctansApp {
         }
         self.frame_counter += 1;
         let name = format!("frame{}", self.frame_counter);
-        self.group_frames.push((name.clone(), ids));
+        self.group_frames.push((name.clone(), ids.clone()));
+        self.push_edit(EditAction::AddFrame {
+            name: name.clone(),
+            members: ids,
+        });
         self.io_status = Some(format!("framed as `{name}`"));
     }
 }
@@ -376,6 +512,76 @@ mod tests {
         app.frame_selected();
         assert_eq!(app.group_frames.len(), n + 1);
         assert_eq!(app.group_frames.last().unwrap().1.len(), 2);
+        // Ctrl+J is now undoable (was a direct mutation with no edit recorded).
+        app.undo();
+        assert_eq!(app.group_frames.len(), n, "frame removed by one undo");
+        app.redo();
+        assert_eq!(app.group_frames.len(), n + 1, "frame restored by redo");
+    }
+
+    /// X over a multi-selection deletes every selected node, and a single undo brings them all
+    /// back (one Compound), including their wiring.
+    #[test]
+    fn delete_selection_removes_all_in_one_undo() {
+        let mut app = OctansApp::from_scene(SceneKind::Diagnostics);
+        let cam = NodeId(0);
+        let thr = NodeId(1);
+        assert!(app.graph.has_edge(cam, "frame", thr, "image"));
+        app.sel_set.insert(0);
+        app.sel_set.insert(1);
+        app.delete_selection();
+        let dead = |app: &OctansApp, i: usize| {
+            app.graph.node(NodeId(i)).unwrap().node_type() == octans_core::TOMBSTONE_TYPE
+        };
+        assert!(dead(&app, 0) && dead(&app, 1), "both deleted");
+        app.undo();
+        assert!(!dead(&app, 0) && !dead(&app, 1), "both restored by one undo");
+        assert!(
+            app.graph.has_edge(cam, "frame", thr, "image"),
+            "wire restored too"
+        );
+    }
+
+    /// L grows the selection to the whole connected island (both directions).
+    #[test]
+    fn select_linked_grows_to_the_island() {
+        let mut app = OctansApp::from_scene(SceneKind::Diagnostics);
+        // seed from the middle of the chain
+        app.sel_set.insert(2);
+        app.select_linked();
+        // cam(0)→threshold(1)→blobcount(2)→probe(3)→{log(4), logfmt(5)} — all reachable.
+        for i in 0..6 {
+            assert!(app.sel_set.contains(&i), "node {i} in the island");
+        }
+    }
+
+    /// Ctrl+X dissolves a node and heals its through-wire: deleting the threshold reconnects the
+    /// camera straight to the blob-count.
+    #[test]
+    fn dissolve_reconnects_through_wire() {
+        let mut app = OctansApp::from_scene(SceneKind::Diagnostics);
+        let cam = NodeId(0);
+        let thr = NodeId(1);
+        let blobs = NodeId(2);
+        assert!(app.graph.has_edge(cam, "frame", thr, "image"));
+        assert!(app.graph.has_edge(thr, "mask", blobs, "mask"));
+        app.selected = Some(thr);
+        app.dissolve_selection();
+        assert_eq!(
+            app.graph.node(thr).unwrap().node_type(),
+            octans_core::TOMBSTONE_TYPE,
+            "threshold dissolved"
+        );
+        assert!(
+            app.graph.has_edge(cam, "frame", blobs, "mask"),
+            "camera reconnected straight through to the blob-count"
+        );
+        app.undo();
+        assert!(
+            app.graph.has_edge(cam, "frame", thr, "image")
+                && app.graph.has_edge(thr, "mask", blobs, "mask"),
+            "one undo restores the original chain"
+        );
     }
 }
 

@@ -96,15 +96,19 @@ impl OctansApp {
         }
     }
 
-    /// Frame the current selection in view (used after a find).
+    /// Frame the current selection in view (used after a find, and by Numpad-Period). Considers
+    /// the active node as well as the multi-select set; falls back to fit-all when empty.
     pub(crate) fn fit_selection(&mut self) {
         let mut bounds: Option<egui::Rect> = None;
-        for &id in &self.sel_set {
+        for id in self.selection_ids() {
             if let Some(r) = self.layout.rects.get(id) {
                 bounds = Some(bounds.map_or(*r, |b| b.union(*r)));
             }
         }
-        let Some(b) = bounds else { return };
+        let Some(b) = bounds else {
+            self.fit_view();
+            return;
+        };
         let avail = self.canvas_size.max(egui::vec2(200.0, 200.0));
         let zoom = (((avail.x - 120.0) / b.width().max(1.0))
             .min((avail.y - 120.0) / b.height().max(1.0)))

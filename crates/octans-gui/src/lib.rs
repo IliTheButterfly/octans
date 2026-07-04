@@ -375,6 +375,33 @@ pub struct OctansApp {
     /// The find/select query (Ctrl+F); highlights matching nodes.
     pub(crate) find_query: String,
     pub(crate) show_find: bool,
+    /// When `Some`, every recorded edit is buffered here instead of the undo stack, so a
+    /// multi-step operation (multi-delete, make-links) collapses to ONE `Compound` undo. Managed
+    /// by `batched` — never set directly.
+    pub(crate) edit_batch: Option<Vec<history::EditAction>>,
+    /// Box-select armed by the B key: the next canvas drag rubber-band-selects (replace) instead
+    /// of panning, even without Shift held. Cleared once consumed or on Esc.
+    pub(crate) box_arm: bool,
+    /// The in-flight box-select clears the selection first (B-armed replace) vs. extends it (Shift).
+    pub(crate) box_replace: bool,
+    /// Keyboard grab/move in progress (Blender's G): selection follows the cursor until a click
+    /// commits or Esc/RMB cancels; X/Y locks the axis.
+    pub(crate) move_mode: Option<MoveMode>,
+    /// Inline node rename in progress (F2): `(node id, draft text)`.
+    pub(crate) rename_active: Option<(usize, String)>,
+}
+
+/// A moving node during a grab: `(id, its manual_pos before the grab, its start top-left)`.
+pub(crate) type GrabMember = (usize, Option<(f32, f32)>, egui::Pos2);
+
+/// A keyboard grab (G): the moving nodes and their start state so an Esc can restore them.
+pub(crate) struct MoveMode {
+    /// Cursor world position when the grab began.
+    pub origin: egui::Pos2,
+    /// Each moving node + its manual_pos before the grab (for cancel) + its start top-left.
+    pub members: Vec<GrabMember>,
+    /// Axis lock: `Some(true)` = X only, `Some(false)` = Y only, `None` = free.
+    pub axis: Option<bool>,
 }
 
 /// A drag in progress: the grabbed node id + every moving member with its pre-drag position.
@@ -504,6 +531,11 @@ impl OctansApp {
             node_labels: HashMap::new(),
             find_query: String::new(),
             show_find: false,
+            edit_batch: None,
+            box_arm: false,
+            box_replace: false,
+            move_mode: None,
+            rename_active: None,
         }
     }
 

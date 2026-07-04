@@ -66,17 +66,128 @@ impl OctansApp {
         }
     }
 
+    /// One frame of a keyboard grab (Blender's G): move the grabbed selection to follow the
+    /// cursor, honoring X/Y axis locks and Ctrl grid-snap; a primary click or Enter commits the
+    /// move as one undo step, Esc or a right click cancels it (restoring the start positions).
+    fn tick_grab(&mut self, ui: &egui::Ui, resp: &egui::Response, origin: Pos2) {
+        // Axis-lock toggles (X constrains to horizontal, Y to vertical; press again to free).
+        let (kx, ky) = ui.input(|i| (i.key_pressed(egui::Key::X), i.key_pressed(egui::Key::Y)));
+        if let Some(mm) = self.move_mode.as_mut() {
+            if kx {
+                mm.axis = if mm.axis == Some(true) { None } else { Some(true) };
+            }
+            if ky {
+                mm.axis = if mm.axis == Some(false) { None } else { Some(false) };
+            }
+        }
+        let (kenter, kesc, snap) = ui.input(|i| {
+            (
+                i.key_pressed(egui::Key::Enter),
+                i.key_pressed(egui::Key::Escape),
+                i.modifiers.command,
+            )
+        });
+        let primary = ui.input(|i| i.pointer.primary_pressed());
+        let secondary = ui.input(|i| i.pointer.secondary_pressed());
+        let cursor = resp
+            .hover_pos()
+            .or_else(|| ui.input(|i| i.pointer.hover_pos()));
+        let cursor_world =
+            cursor.map(|p| ((p - origin - self.camera.pan) / self.camera.zoom).to_pos2());
+
+        let Some((o, axis, members)) = self
+            .move_mode
+            .as_ref()
+            .map(|m| (m.origin, m.axis, m.members.clone()))
+        else {
+            return;
+        };
+
+        // Cancel: put every member back where it started.
+        if kesc || secondary {
+            self.move_mode = None;
+            for (id, before, _) in members {
+                match before {
+                    Some((x, y)) => {
+                        self.manual_pos.insert(id, pos2(x, y));
+                    }
+                    None => {
+                        self.manual_pos.remove(&id);
+                    }
+                }
+            }
+            self.relayout();
+            return;
+        }
+
+        // Live move: offset each member by (cursor − grab origin), axis-locked, snapped on Ctrl.
+        if let Some(cw) = cursor_world {
+            let mut d = cw - o;
+            match axis {
+                Some(true) => d.y = 0.0,
+                Some(false) => d.x = 0.0,
+                None => {}
+            }
+            for (id, _before, start) in &members {
+                let mut np = *start + d;
+                if snap {
+                    np = Self::snap_pos(np);
+                }
+                self.manual_pos.insert(*id, np);
+                if let Some(r) = self.layout.rects.get(*id) {
+                    let size = r.size();
+                    self.layout.rects[*id] = egui::Rect::from_min_size(np, size);
+                }
+            }
+        }
+
+        // Commit: record each net displacement as one undo step.
+        if kenter || primary {
+            let moves: Vec<crate::history::EditAction> = members
+                .iter()
+                .filter_map(|&(id, before, _)| {
+                    let after = self.layout.rects.get(id)?.min;
+                    (before != Some((after.x, after.y))).then_some(
+                        crate::history::EditAction::MoveNode {
+                            id,
+                            before,
+                            after: (after.x, after.y),
+                        },
+                    )
+                })
+                .collect();
+            self.move_mode = None;
+            match moves.len() {
+                0 => {}
+                1 => self.push_edit(moves.into_iter().next().unwrap()),
+                _ => self.push_edit(crate::history::EditAction::Compound(moves)),
+            }
+            self.relayout();
+        }
+    }
+
     pub(crate) fn canvas_ui(&mut self, ui: &mut egui::Ui) {
         let (resp, painter) =
             ui.allocate_painter(ui.available_size(), egui::Sense::click_and_drag());
         let origin = resp.rect.min;
         self.canvas_size = resp.rect.size();
 
-        // Background drag: Shift-drag rubber-band box-selects; a plain drag pans (Blender uses
-        // MMB to pan, but Octans kept LMB pan — Shift frees box-select without stealing it).
+        // Keyboard grab (Blender's G): while active, the selection follows the cursor and this
+        // frame's clicks/drags commit or cancel it instead of panning/selecting.
+        let grabbing = self.move_mode.is_some();
+        if grabbing {
+            self.tick_grab(ui, &resp, origin);
+        }
+
+        // Background drag: Shift-drag EXTENDS the selection, a B-armed drag REPLACES it (rubber-band
+        // box-select); a plain drag pans (Blender uses MMB to pan, but Octans kept LMB pan — Shift
+        // or the B key frees box-select without stealing pan). Ctrl during a Shift-box REMOVES.
         let shift = ui.input(|i| i.modifiers.shift);
-        if resp.drag_started() && shift {
+        let ctrl = ui.input(|i| i.modifiers.command);
+        if !grabbing && resp.drag_started() && (shift || self.box_arm) {
             self.box_sel = resp.interact_pointer_pos();
+            self.box_replace = self.box_arm && !shift; // B-armed plain drag replaces
+            self.box_arm = false;
         }
         if self.box_sel.is_some() {
             if resp.drag_stopped() {
@@ -88,22 +199,28 @@ impl OctansApp {
                     let to_world =
                         |p: Pos2| ((p - origin - self.camera.pan) / self.camera.zoom).to_pos2();
                     let sel_rect = egui::Rect::from_two_pos(to_world(a), to_world(b));
-                    if !shift {
-                        // (kept for parity; Shift is held to start, so this rarely runs)
+                    if self.box_replace {
+                        self.sel_set.clear();
                     }
+                    let subtract = ctrl && !self.box_replace;
                     for vn in &self.view.nodes {
                         if vn.dead {
                             continue;
                         }
                         if sel_rect.intersects(self.layout.rects[vn.id.0]) {
-                            self.sel_set.insert(vn.id.0);
+                            if subtract {
+                                self.sel_set.remove(&vn.id.0);
+                            } else {
+                                self.sel_set.insert(vn.id.0);
+                            }
                         }
                     }
                     self.selected = None;
                 }
                 self.box_sel = None;
+                self.box_replace = false;
             }
-        } else if resp.dragged() {
+        } else if !grabbing && resp.dragged() {
             self.camera.pan += resp.drag_delta();
         }
         let box_rect = if let (Some(a), true) = (self.box_sel, resp.dragged()) {
@@ -114,7 +231,6 @@ impl OctansApp {
         };
         // Knife: Ctrl + right-mouse drag accumulates a stroke that cuts every wire it crosses
         // (resolved at the end of the frame, once pin positions are known).
-        let ctrl = ui.input(|i| i.modifiers.command);
         let rmb_down = ui.input(|i| i.pointer.secondary_down());
         if ctrl && rmb_down {
             if let Some(p) = resp
@@ -159,9 +275,11 @@ impl OctansApp {
                 ((ptr - origin - self.camera.pan) / self.camera.zoom).to_pos2();
         }
         // Esc: close the add-menu, clear the selection, or (if nothing to dismiss and we're
-        // inside a group) climb out one level.
-        if ui.input(|i| i.key_pressed(egui::Key::Escape)) {
-            if self.add_menu_at.is_some() {
+        // inside a group) climb out one level. (A grab consumes its own Esc in tick_grab.)
+        if !grabbing && ui.input(|i| i.key_pressed(egui::Key::Escape)) {
+            if self.box_arm {
+                self.box_arm = false;
+            } else if self.add_menu_at.is_some() {
                 self.add_menu_at = None;
                 self.pending_wire = None; // don't leak a link-drag into the next add
             } else if self.body_sel.is_some() {
@@ -406,6 +524,10 @@ impl OctansApp {
         let mut drag: Option<(NodeId, egui::Vec2)> = None;
         let mut drag_started: Option<NodeId> = None;
         let mut drag_stopped: Option<NodeId> = None;
+        // F2 inline rename: the screen-space header rect of the node being renamed (drawn after
+        // the loop so `self` is freely mutable). Double-clicking a plain node's title arms it too.
+        let mut rename_header: Option<egui::Rect> = None;
+        let mut dbl_rename: Option<usize> = None;
         let mut inline_edits: Vec<(NodeId, String, &'static str, crate::inspector::SocketVal)> =
             Vec::new();
         // On-node value edits `(node, field, new json)` — Blender-style editable values shown on
@@ -551,19 +673,25 @@ impl OctansApp {
                 .get(&vn.id.0)
                 .map(|s| s.as_str())
                 .unwrap_or_else(|| short(&vn.label));
-            painter.text(
-                cam.to_screen(pos2(wr.left() + 6.0, wr.top() + 3.0), origin),
-                Align2::LEFT_TOP,
-                format!(
-                    "{}{}{} #{}",
-                    if faulted { "⚠ " } else { "" },
-                    if muted { "🔇 " } else { "" },
-                    title,
-                    vn.id.0
-                ),
-                title_font.clone(),
-                Color32::from_gray(235),
-            );
+            // While this node is being renamed (F2), leave the title cell blank — the floating
+            // TextEdit is drawn over the header after the loop.
+            if self.rename_active.as_ref().map(|(id, _)| *id) == Some(vn.id.0) {
+                rename_header = Some(header);
+            } else {
+                painter.text(
+                    cam.to_screen(pos2(wr.left() + 6.0, wr.top() + 3.0), origin),
+                    Align2::LEFT_TOP,
+                    format!(
+                        "{}{}{} #{}",
+                        if faulted { "⚠ " } else { "" },
+                        if muted { "🔇 " } else { "" },
+                        title,
+                        vn.id.0
+                    ),
+                    title_font.clone(),
+                    Color32::from_gray(235),
+                );
+            }
 
             // Composite CONTAINER: tab strip under the title + the branch body drawn inside.
             if let Some(cd) = self.containers.get(&vn.id.0) {
@@ -1142,6 +1270,11 @@ impl OctansApp {
                     "collapse to a plain node"
                 });
             }
+            // Double-clicking a plain node (composites open on double-click, handled above) starts
+            // an inline rename, matching Blender's F2/double-click-to-rename.
+            if !self.composite_branches.contains_key(&vn.id.0) && resp.double_clicked() {
+                dbl_rename = Some(vn.id.0);
+            }
             if resp.drag_started() {
                 drag_started = Some(vn.id);
             }
@@ -1209,6 +1342,40 @@ impl OctansApp {
                         }
                     }
                 });
+            }
+        }
+
+        // A double-click on a plain node armed a rename; open it (unless one's already open).
+        if let Some(id) = dbl_rename {
+            if self.rename_active.is_none() {
+                let cur = self.node_labels.get(&id).cloned().unwrap_or_default();
+                self.rename_active = Some((id, cur));
+            }
+        }
+        // Inline rename box (F2 / double-click): a TextEdit floating over the node's header.
+        // Enter or a click elsewhere commits; Esc cancels. An empty name clears the custom label.
+        if let Some(hdr) = rename_header {
+            if let Some((id, mut draft)) = self.rename_active.take() {
+                let esc = ui.input(|i| i.key_pressed(egui::Key::Escape));
+                let field = ui.put(
+                    hdr,
+                    egui::TextEdit::singleline(&mut draft)
+                        .font(egui::TextStyle::Monospace)
+                        .hint_text("name"),
+                );
+                field.request_focus();
+                let enter = field.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
+                if esc {
+                    // cancel — discard the draft, keep the old label
+                } else if enter || field.lost_focus() {
+                    if draft.trim().is_empty() {
+                        self.node_labels.remove(&id);
+                    } else {
+                        self.node_labels.insert(id, draft);
+                    }
+                } else {
+                    self.rename_active = Some((id, draft));
+                }
             }
         }
 
@@ -1282,7 +1449,7 @@ impl OctansApp {
 
         // Apply selection after the loop. Shift-click toggles membership in the multi-selection
         // (for capture-as-template); a plain click single-selects (inspector) and resets the set.
-        if let Some(id) = clicked {
+        if let Some(id) = clicked.filter(|_| !grabbing) {
             // Skip container selection when the click actually landed on an inner body node or a
             // branch tab (handled separately) — otherwise select/toggle as usual.
             if body_click.is_none() && tab_click.is_none() {
@@ -1315,7 +1482,7 @@ impl OctansApp {
         }
         // Apply a node drag: move it in world space and remember the manual position. The whole
         // drag is recorded as ONE undoable MoveNode (captured at start, pushed at stop).
-        if let Some(id) = drag_started {
+        if let Some(id) = drag_started.filter(|_| !grabbing) {
             // The move group: the whole multi-selection if the grabbed node is in it, else just
             // the grabbed node.
             let members: Vec<usize> = if self.sel_set.contains(&id.0) && self.sel_set.len() > 1 {
@@ -1329,7 +1496,7 @@ impl OctansApp {
                 .collect();
             self.drag_start = Some((id.0, before));
         }
-        if let Some((_, d)) = drag {
+        if let Some((_, d)) = drag.filter(|_| !grabbing) {
             let snap = ui.input(|i| i.modifiers.command); // Ctrl-drag snaps to grid (Blender)
             if let Some((_, members)) = self.drag_start.clone() {
                 for (m, _) in members {
@@ -1345,7 +1512,7 @@ impl OctansApp {
                 }
             }
         }
-        if let Some(id) = drag_stopped {
+        if let Some(id) = drag_stopped.filter(|_| !grabbing) {
             if let Some((sid, before)) = self.drag_start.take() {
                 if sid == id.0 {
                     // A lone node dropped ONTO a container absorbs into its body (Blender: drag a

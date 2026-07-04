@@ -40,6 +40,18 @@ pub enum KeyAction {
     Find,
     Undo,
     Redo,
+    /// Grow the selection to the whole connected island (Blender's L).
+    SelectLinked,
+    /// Frame the viewport on the current selection (Blender's Numpad-Period).
+    ViewSelected,
+    /// Rename the active node inline (Blender's F2).
+    Rename,
+    /// Arm box-select: the next canvas drag rubber-bands (replace) instead of panning (Blender's B).
+    BoxSelect,
+    /// Keyboard grab/move the selection (Blender's G).
+    Grab,
+    /// Delete the selection but reconnect its through-wire (Blender's Ctrl+X dissolve).
+    Dissolve,
 }
 
 #[derive(Clone)]
@@ -165,6 +177,37 @@ pub fn default_keymap() -> Vec<Keybind> {
         kb(Z, (true, false, false), Undo, "undo"),
         kb(Z, (true, true, false), Redo, "redo"),
         kb(Y, (true, false, false), Redo, "redo"),
+        kb(
+            L,
+            (false, false, false),
+            SelectLinked,
+            "select linked (grow to the connected island)",
+        ),
+        kb(
+            Period,
+            (false, false, false),
+            ViewSelected,
+            "frame the view on the selection",
+        ),
+        kb(F2, (false, false, false), Rename, "rename the active node"),
+        kb(
+            B,
+            (false, false, false),
+            BoxSelect,
+            "box-select: next drag rubber-bands",
+        ),
+        kb(
+            G,
+            (false, false, false),
+            Grab,
+            "grab/move the selection (X/Y to lock axis)",
+        ),
+        kb(
+            X,
+            (true, false, false),
+            Dissolve,
+            "delete selected but reconnect its wire",
+        ),
     ]
 }
 
@@ -174,6 +217,12 @@ impl OctansApp {
     /// you've recursed into (Tab).
     pub(crate) fn handle_keys(&mut self, ctx: &egui::Context) {
         if ctx.wants_keyboard_input() {
+            return;
+        }
+        // During a modal grab (G), the keyboard belongs to the move (X/Y axis lock, Enter/Esc) —
+        // handled in `tick_grab`. Suppress the global keymap so e.g. X doesn't delete the nodes
+        // being moved. Also suppress while an inline rename is capturing text.
+        if self.move_mode.is_some() || self.rename_active.is_some() {
             return;
         }
         let fired: Vec<KeyAction> = ctx.input(|i| {
@@ -190,11 +239,7 @@ impl OctansApp {
         });
         for action in fired {
             match action {
-                KeyAction::DeleteSelected => {
-                    if let Some(sel) = self.selected {
-                        self.delete_node(sel);
-                    }
-                }
+                KeyAction::DeleteSelected => self.delete_selection(),
                 KeyAction::Duplicate => self.duplicate_selection(),
                 KeyAction::SelectAll => {
                     self.sel_set = self
@@ -261,6 +306,17 @@ impl OctansApp {
                 }
                 KeyAction::Undo => self.undo(),
                 KeyAction::Redo => self.redo(),
+                KeyAction::SelectLinked => self.select_linked(),
+                KeyAction::ViewSelected => self.fit_selection(),
+                KeyAction::Rename => {
+                    if let Some(sel) = self.selected {
+                        let cur = self.node_labels.get(&sel.0).cloned().unwrap_or_default();
+                        self.rename_active = Some((sel.0, cur));
+                    }
+                }
+                KeyAction::BoxSelect => self.box_arm = true,
+                KeyAction::Grab => self.begin_grab(),
+                KeyAction::Dissolve => self.dissolve_selection(),
             }
         }
     }
