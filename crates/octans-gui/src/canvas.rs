@@ -1411,9 +1411,18 @@ impl OctansApp {
         if let Some(hdr) = rename_header {
             if let Some((id, mut draft)) = self.rename_active.take() {
                 let esc = ui.input(|i| i.key_pressed(egui::Key::Escape));
-                let field = zoomed_widget(ui, zoom, |ui| {
+                // A rename is a transient text entry, so keep it READABLE at any zoom: floor its
+                // scale (so the font doesn't shrink into an unusable sliver at low zoom) and give
+                // the box a matching minimum size (the raw header rect can be a few px tall when
+                // zoomed far out). At normal/high zoom it tracks the node like the value fields.
+                let rzoom = zoom.max(0.8);
+                let rhdr = egui::Rect::from_min_size(
+                    hdr.min,
+                    egui::vec2(hdr.width().max(90.0 * rzoom), TITLE_H * rzoom),
+                );
+                let field = zoomed_widget(ui, rzoom, |ui| {
                     ui.put(
-                        hdr,
+                        rhdr,
                         egui::TextEdit::singleline(&mut draft)
                             .font(egui::TextStyle::Monospace)
                             .hint_text("name"),
