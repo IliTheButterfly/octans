@@ -727,6 +727,168 @@ mod tests {
         );
     }
 
+    // ===================== undo/redo round-trips + invariants =====================
+
+    #[test]
+    fn add_node_undo_redo() {
+        let mut app = OctansApp::from_scene(SceneKind::Diagnostics);
+        let n = app.add_node_from_catalog("octans.math.math").unwrap();
+        let dead = |app: &OctansApp, id: NodeId| {
+            app.graph.node(id).unwrap().node_type() == octans_core::TOMBSTONE_TYPE
+        };
+        assert!(!dead(&app, n));
+        app.undo();
+        assert!(dead(&app, n), "undo removed the added node");
+        app.redo();
+        assert!(!dead(&app, n), "redo re-added it");
+    }
+
+    #[test]
+    fn connect_undo_redo() {
+        let mut app = OctansApp::from_scene(SceneKind::Diagnostics);
+        let cam = NodeId(0);
+        let thr = app.add_node_from_catalog("octans.std.threshold").unwrap();
+        assert!(app.try_connect(cam, "frame", thr, "image"));
+        app.undo();
+        assert!(
+            !app.graph.has_edge(cam, "frame", thr, "image"),
+            "undo removed the wire"
+        );
+        app.redo();
+        assert!(
+            app.graph.has_edge(cam, "frame", thr, "image"),
+            "redo restored the wire"
+        );
+    }
+
+    #[test]
+    fn disconnect_undo_restores() {
+        let mut app = OctansApp::from_scene(SceneKind::Diagnostics);
+        let (cam, thr) = (NodeId(0), NodeId(1));
+        assert!(app.graph.has_edge(cam, "frame", thr, "image"));
+        app.disconnect_edit(thr, "image");
+        assert!(!app.graph.has_edge(cam, "frame", thr, "image"));
+        app.undo();
+        assert!(
+            app.graph.has_edge(cam, "frame", thr, "image"),
+            "undo restored the disconnected wire"
+        );
+    }
+
+    #[test]
+    fn param_edit_undo() {
+        let mut app = OctansApp::from_scene(SceneKind::Diagnostics);
+        let m = app.add_node_from_catalog("octans.math.math").unwrap();
+        let op = |app: &OctansApp| {
+            app.graph
+                .node(m)
+                .unwrap()
+                .to_json()
+                .get("op")
+                .and_then(|v| v.as_str())
+                .unwrap_or("")
+                .to_string()
+        };
+        assert_eq!(op(&app), "add");
+        app.set_param_field(m.0, "op", serde_json::json!("multiply"));
+        assert_eq!(op(&app), "multiply");
+        app.undo();
+        assert_eq!(op(&app), "add", "undo restored the op");
+    }
+
+    #[test]
+    fn mute_undo() {
+        let mut app = OctansApp::from_scene(SceneKind::Diagnostics);
+        app.selected = Some(NodeId(1));
+        app.toggle_mute_selected();
+        assert!(app.graph.is_muted(NodeId(1)));
+        app.undo();
+        assert!(!app.graph.is_muted(NodeId(1)), "undo un-muted");
+        app.redo();
+        assert!(app.graph.is_muted(NodeId(1)), "redo re-muted");
+    }
+
+    #[test]
+    fn duplicate_plain_node_undo() {
+        let mut app = OctansApp::from_scene(SceneKind::Diagnostics);
+        let before = app.graph.node_count();
+        app.duplicate_node(NodeId(1));
+        assert_eq!(app.graph.node_count(), before + 1);
+        assert_eq!(app.sel_set.len(), 1, "only the copy is selected");
+        app.undo();
+        assert_eq!(
+            app.graph.node(NodeId(before)).unwrap().node_type(),
+            octans_core::TOMBSTONE_TYPE,
+            "one undo removed the duplicate"
+        );
+    }
+
+    #[test]
+    fn duplicate_composite_undo() {
+        let mut app = OctansApp::from_scene(SceneKind::Tracker);
+        let map = *app.composite_branches.keys().next().unwrap();
+        app.duplicate_node(NodeId(map));
+        let dup = app
+            .composite_branches
+            .keys()
+            .copied()
+            .find(|&k| k != map)
+            .expect("a duplicate composite exists");
+        app.undo();
+        assert!(
+            !app.composite_branches.contains_key(&dup),
+            "undo removed the duplicated composite's bookkeeping"
+        );
+        app.redo();
+        assert!(
+            app.composite_branches.contains_key(&dup),
+            "redo restored the duplicated composite"
+        );
+    }
+
+    #[test]
+    fn pinned_positions_survive_unrelated_delete() {
+        let mut app = OctansApp::from_scene(SceneKind::Diagnostics);
+        let p2 = app.layout.rects[2].min;
+        app.delete_node(NodeId(4)); // delete a sink; node 2 must not move
+        assert!(
+            (app.layout.rects[2].min - p2).length() < 0.5,
+            "an unrelated node moved after a delete (auto-tidy leaked)"
+        );
+    }
+
+    #[test]
+    fn pinned_positions_survive_a_disconnect() {
+        let mut app = OctansApp::from_scene(SceneKind::Diagnostics);
+        let snap: Vec<(usize, eframe::egui::Pos2)> = (0..6).map(|i| (i, app.layout.rects[i].min)).collect();
+        app.disconnect_edit(NodeId(2), "mask"); // blobcount's input
+        for (i, p) in snap {
+            assert!(
+                (app.layout.rects[i].min - p).length() < 0.5,
+                "node {i} moved after a disconnect"
+            );
+        }
+    }
+
+    #[test]
+    fn make_links_is_one_undo() {
+        let mut app = OctansApp::from_scene(SceneKind::Diagnostics);
+        let cam = NodeId(0);
+        let thr = app.add_node_from_catalog("octans.std.threshold").unwrap();
+        app.manual_pos.insert(cam.0, eframe::egui::pos2(0.0, 0.0));
+        app.manual_pos.insert(thr.0, eframe::egui::pos2(300.0, 0.0));
+        app.relayout();
+        app.sel_set.insert(cam.0);
+        app.sel_set.insert(thr.0);
+        app.make_links_selected();
+        assert!(app.graph.has_edge(cam, "frame", thr, "image"));
+        app.undo(); // ONE undo should remove all F-made links
+        assert!(
+            !app.graph.has_edge(cam, "frame", thr, "image"),
+            "F make-links undoes in one step"
+        );
+    }
+
     #[test]
     fn frame_selected_adds_a_frame() {
         let mut app = OctansApp::from_scene(SceneKind::Diagnostics);

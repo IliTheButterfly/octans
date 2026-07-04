@@ -174,6 +174,19 @@ impl Harness {
         pos2(500.0, 520.0)
     }
 
+    /// Screen position of a plain node's output pin on row `row` (right edge).
+    pub fn out_pin(&self, id: usize, row: usize) -> Pos2 {
+        let r = self.app.layout.rects[id];
+        let wy = r.top() + crate::layout::TITLE_H + (row as f32 + 0.5) * crate::layout::PIN_ROW;
+        self.app.camera.to_screen(pos2(r.right(), wy), pos2(0.0, 0.0))
+    }
+    /// Screen position of a plain node's input pin on row `row` (left edge).
+    pub fn in_pin(&self, id: usize, row: usize) -> Pos2 {
+        let r = self.app.layout.rects[id];
+        let wy = r.top() + crate::layout::TITLE_H + (row as f32 + 0.5) * crate::layout::PIN_ROW;
+        self.app.camera.to_screen(pos2(r.left(), wy), pos2(0.0, 0.0))
+    }
+
     /// First live node whose type id contains `needle`.
     pub fn find(&self, needle: &str) -> Option<usize> {
         self.app
@@ -544,6 +557,256 @@ mod tests {
             before,
             "external wire into the composite survives a group-port rename (migrated)"
         );
+    }
+
+    // ===================== broad interaction coverage =====================
+
+    #[test]
+    fn select_all_then_x_deletes_everything() {
+        let mut h = Harness::new(SceneKind::Diagnostics);
+        h.key(Key::A); // SelectAll
+        assert!(!h.app.sel_set.is_empty(), "A selected all");
+        h.key(Key::X); // delete the whole selection (was the A-then-X dead-key bug)
+        let alive = h
+            .app
+            .graph
+            .nodes()
+            .filter(|(_, n)| n.node_type() != octans_core::TOMBSTONE_TYPE)
+            .count();
+        assert_eq!(alive, 0, "A then X deletes every node");
+    }
+
+    #[test]
+    fn alt_a_deselects() {
+        let mut h = Harness::new(SceneKind::Diagnostics);
+        h.key(Key::A);
+        h.with_mods(alt());
+        h.key(Key::A); // DeselectAll
+        h.clear_mods();
+        assert!(h.app.sel_set.is_empty() && h.app.selected.is_none());
+    }
+
+    #[test]
+    fn shift_click_extends_selection() {
+        let mut h = Harness::new(SceneKind::Diagnostics);
+        h.click(h.node_center(0), Primary);
+        h.with_mods(shift());
+        h.click(h.node_center(1), Primary);
+        h.clear_mods();
+        assert!(h.app.sel_set.contains(&0) && h.app.sel_set.contains(&1));
+    }
+
+    #[test]
+    fn esc_clears_selection() {
+        let mut h = Harness::new(SceneKind::Diagnostics);
+        h.click(h.node_center(0), Primary);
+        assert!(h.app.selected.is_some());
+        h.key(Key::Escape);
+        assert!(h.app.selected.is_none() && h.app.sel_set.is_empty());
+    }
+
+    #[test]
+    fn m_toggles_mute_on_selection() {
+        let mut h = Harness::new(SceneKind::Diagnostics);
+        h.click(h.node_center(1), Primary);
+        h.key(Key::M);
+        assert!(h.app.graph.is_muted(NodeId(1)), "M muted the node");
+        h.key(Key::M); // still selected → toggles back
+        assert!(!h.app.graph.is_muted(NodeId(1)), "M un-muted it");
+    }
+
+    #[test]
+    fn h_collapses_selected_node() {
+        let mut h = Harness::new(SceneKind::Diagnostics);
+        h.click(h.node_center(1), Primary);
+        h.key(Key::H);
+        assert!(h.app.node_collapsed.contains(&1), "H collapsed the node");
+        h.key(Key::H);
+        assert!(!h.app.node_collapsed.contains(&1), "H expanded it again");
+    }
+
+    #[test]
+    fn p_toggles_preview() {
+        let mut h = Harness::new(SceneKind::Diagnostics);
+        h.click(h.node_center(1), Primary);
+        h.key(Key::P);
+        assert!(h.app.previewed.contains(&1));
+    }
+
+    #[test]
+    fn l_selects_the_linked_island() {
+        let mut h = Harness::new(SceneKind::Diagnostics);
+        h.click(h.node_center(2), Primary); // middle of the chain
+        h.key(Key::L);
+        // diagnostics is one connected chain → all reachable
+        for i in 0..6 {
+            assert!(h.app.sel_set.contains(&i), "node {i} linked");
+        }
+    }
+
+    #[test]
+    fn node_primary_drag_moves_it() {
+        let mut h = Harness::new(SceneKind::Diagnostics);
+        let before = h.app.layout.rects[1].min;
+        let c = h.node_center(1);
+        h.drag(Primary, c, c + vec2(120.0, 40.0));
+        let after = h.app.layout.rects[1].min;
+        assert!(
+            (after - before).length() > 20.0,
+            "node moved with a primary drag ({before:?} → {after:?})"
+        );
+    }
+
+    #[test]
+    fn undo_redo_a_node_delete() {
+        let mut h = Harness::new(SceneKind::Diagnostics);
+        h.click(h.node_center(1), Primary);
+        h.key(Key::X);
+        let dead = |h: &Harness| {
+            h.app.graph.node(NodeId(1)).unwrap().node_type() == octans_core::TOMBSTONE_TYPE
+        };
+        assert!(dead(&h), "deleted");
+        h.with_mods(ctrl());
+        h.key(Key::Z); // undo
+        h.clear_mods();
+        assert!(!dead(&h), "undo restored the node");
+        h.with_mods(ctrl());
+        h.key(Key::Y); // redo
+        h.clear_mods();
+        assert!(dead(&h), "redo re-deleted it");
+    }
+
+    #[test]
+    fn grab_g_moves_selection_and_commits() {
+        let mut h = Harness::new(SceneKind::Diagnostics);
+        h.click(h.node_center(1), Primary);
+        let before = h.app.layout.rects[1].min;
+        // move cursor, press G to grab, move, click to commit
+        let start = h.node_center(1);
+        h.move_to(start);
+        h.frame();
+        h.key(Key::G);
+        h.move_to(start + vec2(150.0, 0.0));
+        h.frame();
+        h.click(start + vec2(150.0, 0.0), Primary); // commit
+        let after = h.app.layout.rects[1].min;
+        assert!(
+            (after.x - before.x) > 40.0,
+            "G grab moved the node ({before:?} → {after:?})"
+        );
+        assert!(h.app.move_mode.is_none(), "grab committed");
+    }
+
+    #[test]
+    fn grab_g_cancels_on_escape() {
+        let mut h = Harness::new(SceneKind::Diagnostics);
+        h.click(h.node_center(1), Primary);
+        let before = h.app.layout.rects[1].min;
+        let start = h.node_center(1);
+        h.move_to(start);
+        h.frame();
+        h.key(Key::G);
+        h.move_to(start + vec2(150.0, 0.0));
+        h.frame();
+        h.key(Key::Escape); // cancel
+        let after = h.app.layout.rects[1].min;
+        assert!(
+            (after - before).length() < 1.0,
+            "Esc restored the pre-grab position"
+        );
+    }
+
+    #[test]
+    fn drag_output_pin_to_input_connects() {
+        let mut h = Harness::new(SceneKind::Diagnostics);
+        let cam = NodeId(0);
+        let thr = h.app.add_node_from_catalog("octans.std.threshold").unwrap();
+        // place both at known spots, well apart, near the default camera
+        h.app.manual_pos.insert(cam.0, pos2(60.0, 120.0));
+        h.app.manual_pos.insert(thr.0, pos2(460.0, 120.0));
+        h.app.relayout();
+        h.frame();
+        assert!(!h.app.graph.has_edge(cam, "frame", thr, "image"));
+        let from = h.out_pin(cam.0, 0); // "frame"
+        let to = h.in_pin(thr.0, 0); // "image"
+        h.drag(Primary, from, to);
+        assert!(
+            h.app.graph.has_edge(cam, "frame", thr, "image"),
+            "dragging output→input made the wire"
+        );
+    }
+
+    #[test]
+    fn right_click_input_pin_disconnects() {
+        let mut h = Harness::new(SceneKind::Diagnostics);
+        let (cam, thr) = (NodeId(0), NodeId(1));
+        assert!(h.app.graph.has_edge(cam, "frame", thr, "image"));
+        // ensure known positions so the pin is where we click
+        h.app.manual_pos.insert(thr.0, pos2(460.0, 120.0));
+        h.app.relayout();
+        h.frame();
+        let pin = h.in_pin(thr.0, 0); // threshold "image"
+        h.click(pin, Secondary);
+        assert!(
+            !h.app.graph.has_edge(cam, "frame", thr, "image"),
+            "right-clicking a wired input pin disconnects it"
+        );
+    }
+
+    /// Core save/load round-trip on a fully-serde scene (the diagnostics chain). Verifies the
+    /// graph + edges survive a save→load. (NOTE: scenes using the generic `vec_const` source — the
+    /// tracker — do NOT round-trip yet: `octans.std.vec_const` has no serde factory. See
+    /// [`vec_const_scene_does_not_round_trip_yet`].)
+    #[test]
+    fn save_load_round_trips_a_serde_scene() {
+        let path = std::env::temp_dir().join(format!("octans_rt_{}.json", std::process::id()));
+        let p = path.to_string_lossy().to_string();
+        let mut a = Harness::new(SceneKind::Diagnostics);
+        a.app.graph_path = p.clone();
+        let live = |h: &Harness| {
+            h.app
+                .graph
+                .nodes()
+                .filter(|(_, n)| n.node_type() != octans_core::TOMBSTONE_TYPE)
+                .count()
+        };
+        let (n, edges) = (live(&a), a.app.graph.edges().count());
+        a.app.save_graph();
+        let mut b = Harness::new(SceneKind::Blank);
+        b.app.graph_path = p.clone();
+        b.app.load_graph();
+        assert_eq!(
+            live(&b),
+            n,
+            "node count round-trips (load: {:?})",
+            b.app.io_status
+        );
+        assert_eq!(b.app.graph.edges().count(), edges, "edges round-trip");
+        let _ = std::fs::remove_file(&path);
+    }
+
+    /// Documents a known gap: the tracker uses the generic `vec_const` source, which has no serde
+    /// factory, so its graph can't be reloaded. When `vec_const` becomes round-trippable, flip
+    /// this to assert success.
+    #[test]
+    fn vec_const_scene_does_not_round_trip_yet() {
+        let path = std::env::temp_dir().join(format!("octans_vc_{}.json", std::process::id()));
+        let p = path.to_string_lossy().to_string();
+        let mut a = Harness::new(SceneKind::Tracker);
+        a.app.graph_path = p.clone();
+        a.app.save_graph();
+        let mut b = Harness::new(SceneKind::Blank);
+        b.app.graph_path = p.clone();
+        b.app.load_graph();
+        assert!(
+            b.app
+                .io_status
+                .as_deref()
+                .is_some_and(|s| s.contains("vec_const")),
+            "known gap: vec_const isn't serde-registered (load: {:?})",
+            b.app.io_status
+        );
+        let _ = std::fs::remove_file(&path);
     }
 
     /// A Cut event (Ctrl+X) dissolves the selection, reconnecting its through-wire.
