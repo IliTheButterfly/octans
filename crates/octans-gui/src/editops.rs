@@ -274,11 +274,16 @@ impl OctansApp {
             return;
         }
         let offsets = self.selection_offsets(&ids);
+        let mut sorted = ids.clone();
+        sorted.sort_unstable();
+        sorted.dedup();
+        let comps = self.capture_clip_composites(&sorted);
         match self.selection_spec(&ids) {
             Some(spec) => {
                 let n = spec.nodes.len();
                 self.clipboard = Some(spec);
                 self.clipboard_layout = offsets;
+                self.clipboard_composites = comps;
                 self.io_status = Some(format!("copied {n} node(s)"));
             }
             None => {
@@ -319,28 +324,46 @@ impl OctansApp {
             base += eframe::egui::vec2(30.0, 30.0);
             guard += 1;
         }
+        let comps = self.clipboard_composites.clone();
         for (i, ns) in spec.nodes.iter().enumerate() {
-            let Some(node) = self.node_registry.build(&ns.type_id, &ns.config) else {
-                self.edit_error = Some(format!("can't paste `{}` (no factory)", ns.type_id));
-                return;
+            // A composite slot rebuilds from its captured CompositeInfo (its `config` is null);
+            // everything else builds from the serde factory.
+            let (id, add_action) = if let Some(cc) = comps.iter().find(|c| c.local == i) {
+                match self.instantiate_clip_composite(cc) {
+                    Some((nid, action)) => (nid.0, action),
+                    None => {
+                        self.edit_error =
+                            Some(format!("can't paste composite `{}`", cc.info.kind));
+                        return;
+                    }
+                }
+            } else {
+                let Some(node) = self.node_registry.build(&ns.type_id, &ns.config) else {
+                    self.edit_error = Some(format!("can't paste `{}` (no factory)", ns.type_id));
+                    return;
+                };
+                let id = self.graph.add_boxed(node).0;
+                (
+                    id,
+                    EditAction::AddNode {
+                        id,
+                        type_id: ns.type_id.clone(),
+                        config: ns.config.clone(),
+                    },
+                )
             };
-            let id = self.graph.add_boxed(node);
-            local_to_new.push(id.0);
+            local_to_new.push(id);
             // Keep the copied arrangement (offset from the selection's corner); fall back to a
             // rough grid if we have no captured layout (e.g. an older/foreign clipboard).
             let pos = base
                 + offsets.get(i).copied().unwrap_or_else(|| {
                     eframe::egui::vec2((i as f32 % 3.0) * 190.0, (i as f32 / 3.0).floor() * 90.0)
                 });
-            self.manual_pos.insert(id.0, pos);
-            actions.push(EditAction::AddNode {
-                id: id.0,
-                type_id: ns.type_id.clone(),
-                config: ns.config.clone(),
-            });
+            self.manual_pos.insert(id, pos);
+            actions.push(add_action);
             // Record the placement too, so redo restores it (AddNode alone doesn't carry a pos).
             actions.push(EditAction::MoveNode {
-                id: id.0,
+                id,
                 before: None,
                 after: (pos.x, pos.y),
             });
@@ -402,6 +425,10 @@ impl OctansApp {
             return;
         }
         let offsets = self.selection_offsets(&ids);
+        let mut sorted = ids.clone();
+        sorted.sort_unstable();
+        sorted.dedup();
+        let comps = self.capture_clip_composites(&sorted);
         if let Some(spec) = self.selection_spec(&ids) {
             // paste it offset from the originals, preserving the arrangement
             let anchor = ids
@@ -414,6 +441,7 @@ impl OctansApp {
             self.last_cursor_world = anchor + eframe::egui::vec2(40.0, 40.0);
             self.clipboard = Some(spec);
             self.clipboard_layout = offsets;
+            self.clipboard_composites = comps;
             self.paste_clipboard();
         }
     }
@@ -852,6 +880,47 @@ mod tests {
             app.graph.node(NodeId(before)).unwrap().node_type(),
             octans_core::TOMBSTONE_TYPE,
             "one undo removed the duplicate"
+        );
+    }
+
+    /// Copy-paste of a selection that INCLUDES a composite: its `to_json` is null, so paste
+    /// rebuilds it from the captured CompositeInfo + private bodies instead of the serde factory.
+    #[test]
+    fn copy_paste_composite_reproduces_it() {
+        let mut app = OctansApp::from_scene(SceneKind::Tracker);
+        let map = *app.composite_branches.keys().next().unwrap();
+        let kind = app.graph.node(NodeId(map)).unwrap().node_type().to_string();
+        app.sel_set.insert(map);
+        app.copy_selection();
+        assert!(
+            !app.clipboard_composites.is_empty(),
+            "the composite was captured for the clipboard"
+        );
+        let comps_before = app.composite_branches.len();
+        app.paste_clipboard();
+        assert!(app.edit_error.is_none(), "{:?}", app.edit_error);
+        assert_eq!(
+            app.composite_branches.len(),
+            comps_before + 1,
+            "a composite was pasted"
+        );
+        let pasted = *app.sel_set.iter().next().unwrap();
+        assert_ne!(pasted, map, "the paste is a new node");
+        assert_eq!(
+            app.graph.node(NodeId(pasted)).unwrap().node_type(),
+            kind,
+            "pasted composite has the same kind"
+        );
+        assert!(app.compile_error.is_none(), "pasted graph still compiles");
+        app.undo();
+        assert!(
+            !app.composite_branches.contains_key(&pasted),
+            "one undo removed the pasted composite"
+        );
+        app.redo();
+        assert!(
+            app.composite_branches.contains_key(&pasted),
+            "redo restored the pasted composite"
         );
     }
 

@@ -80,6 +80,16 @@ impl CompositeInfo {
     }
 }
 
+/// A composite node captured for the clipboard: which flat-`BodySpec` slot it occupies, its
+/// `CompositeInfo`, and the private (zone) body specs it references — carried along so paste can
+/// re-register them fresh and rebuild the closure-backed node the flat spec can't express.
+#[derive(Clone)]
+pub struct ClipComposite {
+    pub local: usize,
+    pub info: CompositeInfo,
+    pub bodies: Vec<(String, BodySpec)>,
+}
+
 /// Which tab the right side panel (the Blender-style properties region) shows.
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum RightTab {
@@ -360,6 +370,11 @@ pub struct OctansApp {
     /// `clipboard`'s nodes (sorted node ids). Lets paste reproduce the copied arrangement instead
     /// of re-gridding it. Empty ⇒ fall back to a grid.
     pub(crate) clipboard_layout: Vec<egui::Vec2>,
+    /// Composite nodes in the clipboard selection, keyed by their index into `clipboard.nodes`.
+    /// A composite's `to_json` is null (it carries a closure, not serde config), so paste can't
+    /// rebuild it from the flat `BodySpec` — it rebuilds from the captured `CompositeInfo` + the
+    /// private body specs the composite references (re-registered fresh, like duplicate).
+    pub(crate) clipboard_composites: Vec<ClipComposite>,
     /// Last add-menu / right-click world position — where paste drops the copied nodes.
     pub(crate) last_cursor_world: egui::Pos2,
     /// Counter for auto-naming annotation frames (Ctrl+J).
@@ -540,6 +555,7 @@ impl OctansApp {
             box_sel: None,
             clipboard: None,
             clipboard_layout: Vec::new(),
+            clipboard_composites: Vec::new(),
             last_cursor_world: egui::pos2(60.0, 60.0),
             frame_counter: 0,
             node_collapsed: HashSet::new(),

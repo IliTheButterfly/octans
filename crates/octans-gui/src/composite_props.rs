@@ -154,6 +154,77 @@ impl OctansApp {
         Some(nid)
     }
 
+    /// Capture the composite nodes in a (sorted) selection for the clipboard: each one's slot in
+    /// the flat clipboard spec, its `CompositeInfo`, and the PRIVATE (zone) body specs it uses —
+    /// so paste can re-register those and rebuild the closure-backed node.
+    pub(crate) fn capture_clip_composites(&self, sel_sorted: &[usize]) -> Vec<crate::ClipComposite> {
+        let mut out = Vec::new();
+        for (local, &gid) in sel_sorted.iter().enumerate() {
+            if let Some(info) = self.composite_branches.get(&gid) {
+                let bodies = info
+                    .branches
+                    .iter()
+                    .filter(|b| self.private_bodies.contains(*b))
+                    .filter_map(|b| {
+                        self.templates
+                            .iter()
+                            .find(|(n, _)| n == b)
+                            .map(|(n, s)| (n.clone(), s.clone()))
+                    })
+                    .collect();
+                out.push(crate::ClipComposite {
+                    local,
+                    info: info.clone(),
+                    bodies,
+                });
+            }
+        }
+        out
+    }
+
+    /// Rebuild a clipboard composite into a fresh graph slot: re-register its private bodies under
+    /// new names, build the node, and register its bookkeeping. Returns the new id + the
+    /// `AddCompositeFull` action (for the paste Compound) — does NOT push/undo or rebuild itself.
+    pub(crate) fn instantiate_clip_composite(
+        &mut self,
+        cc: &crate::ClipComposite,
+    ) -> Option<(NodeId, EditAction)> {
+        let mut branches = Vec::with_capacity(cc.info.branches.len());
+        for b in &cc.info.branches {
+            if let Some((_, spec)) = cc.bodies.iter().find(|(n, _)| n == b) {
+                self.template_counter += 1;
+                let name = format!("·zone{}", self.template_counter);
+                self.templates.push((name.clone(), spec.clone()));
+                self.private_bodies.insert(name.clone());
+                branches.push(name);
+            } else {
+                // A named (shared) template — reference it if present, else carry a fresh copy.
+                branches.push(b.clone());
+            }
+        }
+        let info = CompositeInfo {
+            kind: cc.info.kind.clone(),
+            branches,
+            count: cc.info.count,
+            labels: cc.info.labels.clone(),
+        };
+        let node: Box<dyn octans_core::Node> = match info.kind.as_str() {
+            "strategy" => {
+                let (node, handle) = self.build_strategy_n(&info.branches)?;
+                let nid = self.graph.add_boxed(node);
+                self.strategies.push((nid, handle));
+                self.composite_branches.insert(nid.0, info.clone());
+                return Some((nid, EditAction::AddCompositeFull { id: nid.0, info }));
+            }
+            "branch_switch" => self.build_branch_switch_n(&info.branches)?,
+            "bool_switch" => self.build_bool_switch_n(&info.branches)?,
+            kind => self.build_composite(kind, info.branches.first()?, info.count)?,
+        };
+        let nid = self.graph.add_boxed(node);
+        self.composite_branches.insert(nid.0, info.clone());
+        Some((nid, EditAction::AddCompositeFull { id: nid.0, info }))
+    }
+
     /// Apply an edited `CompositeInfo` to a placed composite, undoably.
     pub(crate) fn apply_composite_edit(&mut self, id: usize, after: CompositeInfo) {
         let Some(before) = self.composite_branches.get(&id).cloned() else {
