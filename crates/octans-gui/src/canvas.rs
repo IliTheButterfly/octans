@@ -240,8 +240,12 @@ impl OctansApp {
         // box-select); a plain drag pans (Blender uses MMB to pan, but Octans kept LMB pan — Shift
         // or the B key frees box-select without stealing pan). Ctrl during a Shift-box REMOVES.
         // A grab or an armed knife owns the drag instead.
+        // Pan / box-select / node-drag are PRIMARY-button gestures. egui marks a widget "dragged"
+        // on ANY button press, so without this guard a Ctrl+RMB (knife) or Alt+RMB (lazy-connect)
+        // drag would also pan the canvas — the "drag takes over" bug.
+        let prim = egui::PointerButton::Primary;
         let drag_free = !grabbing && !self.knife_arm;
-        if drag_free && resp.drag_started() && (shift || self.box_arm) {
+        if drag_free && resp.drag_started_by(prim) && (shift || self.box_arm) {
             self.box_sel = resp.interact_pointer_pos();
             self.box_replace = self.box_arm && !shift; // B-armed plain drag replaces
             self.box_arm = false;
@@ -277,10 +281,10 @@ impl OctansApp {
                 self.box_sel = None;
                 self.box_replace = false;
             }
-        } else if drag_free && resp.dragged() {
+        } else if drag_free && resp.dragged_by(prim) {
             self.camera.pan += resp.drag_delta();
         }
-        let box_rect = if let (Some(a), true) = (self.box_sel, resp.dragged()) {
+        let box_rect = if let (Some(a), true) = (self.box_sel, resp.dragged_by(prim)) {
             resp.interact_pointer_pos()
                 .map(|b| egui::Rect::from_two_pos(a, b))
         } else {
@@ -1329,13 +1333,15 @@ impl OctansApp {
             if !self.composite_branches.contains_key(&vn.id.0) && resp.double_clicked() {
                 dbl_rename = Some(vn.id.0);
             }
-            if resp.drag_started() {
+            // Node drag is a PRIMARY-button gesture (a right/middle drag over a node is a knife or
+            // lazy-connect, not a move).
+            if resp.drag_started_by(egui::PointerButton::Primary) {
                 drag_started = Some(vn.id);
             }
-            if resp.dragged() {
+            if resp.dragged_by(egui::PointerButton::Primary) {
                 drag = Some((vn.id, resp.drag_delta()));
             }
-            if resp.drag_stopped() {
+            if resp.drag_stopped_by(egui::PointerButton::Primary) {
                 drag_stopped = Some(vn.id);
             }
             if resp.clicked() {

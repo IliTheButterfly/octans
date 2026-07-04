@@ -233,6 +233,32 @@ impl OctansApp {
         if self.move_mode.is_some() || self.rename_active.is_some() {
             return;
         }
+        // egui-winit turns Ctrl+C / Ctrl+V / Ctrl+X into Copy / Paste / Cut EVENTS and swallows the
+        // raw key press, so the keymap's Ctrl+C/V/X bindings below can never fire. Handle the
+        // events directly (only reached when no text widget wants the keyboard — see the guard
+        // above). Ctrl+X = Blender's dissolve (delete but heal the wire); Paste's OS text is
+        // ignored (we paste our in-memory subgraph).
+        let (do_copy, do_cut, do_paste) = ctx.input(|i| {
+            let (mut c, mut x, mut v) = (false, false, false);
+            for e in &i.events {
+                match e {
+                    egui::Event::Copy => c = true,
+                    egui::Event::Cut => x = true,
+                    egui::Event::Paste(_) => v = true,
+                    _ => {}
+                }
+            }
+            (c, x, v)
+        });
+        if do_copy {
+            self.copy_selection();
+        }
+        if do_cut {
+            self.dissolve_selection();
+        }
+        if do_paste {
+            self.paste_clipboard();
+        }
         let fired: Vec<KeyAction> = ctx.input(|i| {
             self.keymap
                 .iter()

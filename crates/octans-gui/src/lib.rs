@@ -25,6 +25,8 @@ pub mod scene;
 pub mod schedule;
 pub mod screenshot;
 pub mod templates;
+#[cfg(test)]
+pub(crate) mod testkit;
 pub mod theme;
 pub mod viewport;
 pub mod zone;
@@ -804,21 +806,56 @@ impl OctansApp {
         else {
             return;
         };
-        let new_id = if cfg.is_null() {
-            self.add_node_from_catalog(&type_id)
-        } else {
-            self.add_node_with_config(&type_id, cfg)
-                .or_else(|| self.add_node_from_catalog(&type_id))
-        };
-        match new_id {
+        // Add + place as ONE undo step, and record the offset so it survives redo.
+        let mut made = None;
+        self.batched(|app| {
+            let new_id = if cfg.is_null() {
+                app.add_node_from_catalog(&type_id)
+            } else {
+                app.add_node_with_config(&type_id, cfg)
+                    .or_else(|| app.add_node_from_catalog(&type_id))
+            };
+            if let Some(nid) = new_id {
+                let pos = app.layout.rects[id.0].min + egui::vec2(28.0, 28.0);
+                app.manual_pos.insert(nid.0, pos);
+                app.push_edit(history::EditAction::MoveNode {
+                    id: nid.0,
+                    before: None,
+                    after: (pos.x, pos.y),
+                });
+                made = Some(nid);
+            }
+        });
+        match made {
             Some(nid) => {
-                let pos = self.layout.rects[id.0].min + egui::vec2(28.0, 28.0);
-                self.manual_pos.insert(nid.0, pos);
                 self.relayout();
+                // Select ONLY the copy (not the original too) so the next edit acts on it.
+                self.sel_set.clear();
+                self.sel_set.insert(nid.0);
                 self.selected = Some(nid);
             }
             None => self.edit_error = Some(format!("can't duplicate `{type_id}` (no factory)")),
         }
+    }
+
+    /// The world position at the centre of the current viewport. Palette adds land here (they have
+    /// no cursor context, unlike the Shift+A / right-click add which uses `last_cursor_world`).
+    pub(crate) fn view_center_world(&self) -> egui::Pos2 {
+        ((self.canvas_size * 0.5 - self.camera.pan) / self.camera.zoom).to_pos2()
+    }
+
+    /// Place a just-added node in the current view (else auto-layout drops it at the graph origin,
+    /// off-screen). Anti-stacks successive adds and records the placement so undo/redo restores it.
+    /// Call inside a `batched` block so it coalesces with the AddNode into one undo step.
+    pub(crate) fn place_in_view(&mut self, id: NodeId) {
+        let k = (id.0 % 6) as f32;
+        let pos = self.view_center_world() + egui::vec2(k * 22.0, k * 18.0);
+        self.manual_pos.insert(id.0, pos);
+        self.push_edit(history::EditAction::MoveNode {
+            id: id.0,
+            before: None,
+            after: (pos.x, pos.y),
+        });
     }
 
     /// Create a feedback pair of the palette's chosen element type, probing a zero-ish initial
