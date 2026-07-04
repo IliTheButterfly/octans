@@ -2,8 +2,8 @@
 //! ready to tick — mirroring `octans-nodes/examples/{tracker,diagnostics}.rs`.
 
 use octans_core::{
-    group, Context, Gather, Graph, Inputs, Mira, Node, NodeId, Outputs, PortSpec, RegisteredType,
-    Registry, Strategy, StrategyHandle,
+    Context, Gather, Graph, Inputs, Mira, Node, NodeId, Outputs, PortSpec, RegisteredType,
+    Registry, StrategyHandle,
 };
 use octans_nodes::*;
 use std::any::Any;
@@ -67,31 +67,11 @@ impl SceneKind {
             SceneKind::Tracker => tracker(),
             SceneKind::Diagnostics => Scene::plain(diagnostics()),
             SceneKind::Robustness => Scene::plain(robustness()),
-            SceneKind::Strategy => {
-                let (graph, engine, strategies) = strategy_scene();
-                Scene {
-                    graph,
-                    engine,
-                    strategies,
-                    templates: Vec::new(),
-                    composites: std::collections::HashMap::new(),
-                    frames: Vec::new(),
-                }
-            }
+            SceneKind::Strategy => strategy_scene(),
             SceneKind::Playground => Scene::plain(playground()),
             SceneKind::Branches => branches(),
             SceneKind::Loops => loops(),
-            SceneKind::Fib => {
-                let (graph, engine, strategies) = fib_scene();
-                Scene {
-                    graph,
-                    engine,
-                    strategies,
-                    templates: Vec::new(),
-                    composites: std::collections::HashMap::new(),
-                    frames: Vec::new(),
-                }
-            }
+            SceneKind::Fib => fib_scene(),
         }
     }
 }
@@ -266,8 +246,13 @@ pub fn robustness() -> (Graph, Mira) {
 /// An autotuner showcase: a camera feeds a `Strategy` with two interchangeable, bit-identical
 /// detect implementations — a two-pass `Threshold→Centroid` group and a fused `ThresholdCentroid`
 /// node. Pyxis benchmarks them on the live hardware and picks the faster verified one.
-pub fn strategy_scene() -> (Graph, Mira, Vec<(NodeId, StrategyHandle)>) {
+///
+/// Both variants are **data-defined** templates so the strategy is a visible, editable container
+/// (double-click / ⛶ / Tab in to see the two implementations as tabs).
+pub fn strategy_scene() -> Scene {
+    use octans_core::{BodySpec, GroupTemplate, Strategy};
     let (w, h, f) = (64usize, 64usize, 100.0f64);
+    let facs = std_factories();
     let reg = scene_registry();
     let mut g = Graph::new(reg);
 
@@ -276,16 +261,37 @@ pub fn strategy_scene() -> (Graph, Mira, Vec<(NodeId, StrategyHandle)>) {
         h,
         blobs: vec![(20, 20, 6), (44, 40, 5)],
     });
-    let two_pass = group("two_pass", move |gg| {
-        let t = gg.add(Threshold);
-        let c = gg.add(Centroid { w, h, f });
-        gg.connect(t, "mask", c, "mask");
-        gg.input("frame", t, "image");
-        gg.output("px", c, "px");
-    });
+
+    // two-pass: Threshold → Centroid (mask allocated between the passes).
+    let two_pass: BodySpec = serde_json::from_value(serde_json::json!({
+        "nodes": [
+            { "type": "octans.std.threshold", "config": null },
+            { "type": "octans.track.centroid", "config": { "w": w, "h": h, "f": f } },
+        ],
+        "edges": [ { "from": 0, "from_port": "mask", "to": 1, "to_port": "mask" } ],
+        "inputs":  [ { "name": "frame", "node": 0, "port": "image" } ],
+        "outputs": [ { "name": "px", "node": 1, "port": "px" } ],
+    }))
+    .unwrap();
+    // fused: a single ThresholdCentroid — same Px in one pass, no intermediate mask.
+    let fused: BodySpec = serde_json::from_value(serde_json::json!({
+        "nodes": [ {
+            "type": "octans.track.threshold_centroid",
+            "config": { "w": w, "h": h, "f": f, "thr": 128 },
+        } ],
+        "edges": [],
+        "inputs":  [ { "name": "frame", "node": 0, "port": "frame" } ],
+        "outputs": [ { "name": "px", "node": 0, "port": "px" } ],
+    }))
+    .unwrap();
+
+    let two_pass_tpl =
+        GroupTemplate::from_spec("two_pass", two_pass.clone(), facs.clone(), g.registry()).unwrap();
+    let fused_tpl =
+        GroupTemplate::from_spec("fused", fused.clone(), facs, g.registry()).unwrap();
     let strat = Strategy::builder()
-        .group("two_pass", &two_pass)
-        .node("fused", ThresholdCentroid { w, h, f, thr: 128 })
+        .group("two_pass", &two_pass_tpl)
+        .group("fused", &fused_tpl)
         .build();
     let handle = strat.handle();
     let s = g.add(strat);
@@ -294,59 +300,100 @@ pub fn strategy_scene() -> (Graph, Mira, Vec<(NodeId, StrategyHandle)>) {
     g.connect(s, "px", log, "value").unwrap();
 
     let engine = Mira::compile(&g).expect("strategy scene compiles");
-    (g, engine, vec![(s, handle)])
+    let mut composites = std::collections::HashMap::new();
+    composites.insert(
+        s.0,
+        crate::CompositeInfo {
+            kind: "strategy".into(),
+            branches: vec!["two_pass".into(), "fused".into()],
+            count: 0,
+            labels: vec!["two-pass".into(), "fused".into()],
+        },
+    );
+    Scene {
+        graph: g,
+        engine,
+        strategies: vec![(s, handle)],
+        templates: vec![("two_pass".into(), two_pass), ("fused".into(), fused)],
+        composites,
+        frames: Vec::new(),
+    }
 }
 
 /// Compare implementations of the nth Fibonacci number by SPEED: a `Strategy` with two variants
 /// that give bit-identical results but do different amounts of work — full Binet
 /// `round((φⁿ − ψⁿ)/√5)` (two powers) vs. the shorter `round(φⁿ/√5)` (one power). Open the Pyxis
 /// panel and ⏱ Tune to benchmark them on this machine; live-switch the active one with no recompile.
-pub fn fib_scene() -> (Graph, Mira, Vec<(NodeId, StrategyHandle)>) {
+///
+/// The two variants are **data-defined** templates (not code-authored closures), so the strategy
+/// is a VISIBLE, editable container: double-click / ⛶ / Tab into it to see the branches as tabs and
+/// edit either recurrence right on the canvas (was un-openable when built from Rust closures).
+pub fn fib_scene() -> Scene {
+    use octans_core::{BodySpec, GroupTemplate, Strategy};
+    let facs = std_factories();
     let reg = scene_registry();
     let mut g = Graph::new(reg);
     let sqrt5 = 5f64.sqrt();
     let phi = (1.0 + sqrt5) / 2.0;
     let psi = (1.0 - sqrt5) / 2.0;
-    let f64_ty = octans_core::TypeSpec::scalar("octans.f64");
 
-    // fib(n) = round((φⁿ − ψⁿ)/√5) — exact Binet, two powers + a fan-out of n.
-    let ty = f64_ty.clone();
-    let binet = group("binet", move |gg| {
-        let fan = gg.add(Reroute::new_dyn(ty.clone()));
-        let p1 = gg.add(Math { op: "power".into() });
-        let p2 = gg.add(Math { op: "power".into() });
-        let sub = gg.add(Math { op: "subtract".into() });
-        let div = gg.add(Math { op: "divide".into() });
-        let rnd = gg.add(Math { op: "round".into() });
-        gg.default_value(p1, "a", octans_core::Value::new(phi));
-        gg.default_value(p2, "a", octans_core::Value::new(psi));
-        gg.default_value(div, "b", octans_core::Value::new(sqrt5));
-        gg.connect(fan, "out", p1, "b");
-        gg.connect(fan, "out", p2, "b");
-        gg.connect(p1, "value", sub, "a");
-        gg.connect(p2, "value", sub, "b");
-        gg.connect(sub, "value", div, "a");
-        gg.connect(div, "value", rnd, "a");
-        gg.input("n", fan, "in");
-        gg.output("fib", rnd, "value");
-    });
+    // fib(n) = round(φⁿ/√5) — the shorter form (one power; drops ψⁿ, identical after rounding for
+    // n ≥ 0). nodes: [0 power, 1 divide, 2 round]; `n` feeds power.b, defaults hold φ and √5.
+    let closed: BodySpec = serde_json::from_value(serde_json::json!({
+        "nodes": [
+            { "type": "octans.math.math", "config": { "op": "power" } },
+            { "type": "octans.math.math", "config": { "op": "divide" } },
+            { "type": "octans.math.math", "config": { "op": "round" } },
+        ],
+        "edges": [
+            { "from": 0, "from_port": "value", "to": 1, "to_port": "a" },
+            { "from": 1, "from_port": "value", "to": 2, "to_port": "a" },
+        ],
+        "inputs":  [ { "name": "n", "node": 0, "port": "b" } ],
+        "outputs": [ { "name": "fib", "node": 2, "port": "value" } ],
+        "defaults": [
+            { "node": 0, "port": "a", "value": phi },
+            { "node": 1, "port": "b", "value": sqrt5 },
+        ],
+    }))
+    .unwrap();
 
-    // fib(n) = round(φⁿ/√5) — the shorter form (drops ψⁿ; identical after rounding for n ≥ 0).
-    let closed = group("closed", move |gg| {
-        let p = gg.add(Math { op: "power".into() });
-        let div = gg.add(Math { op: "divide".into() });
-        let rnd = gg.add(Math { op: "round".into() });
-        gg.default_value(p, "a", octans_core::Value::new(phi));
-        gg.default_value(div, "b", octans_core::Value::new(sqrt5));
-        gg.connect(p, "value", div, "a");
-        gg.connect(div, "value", rnd, "a");
-        gg.input("n", p, "b");
-        gg.output("fib", rnd, "value");
-    });
+    // fib(n) = round((φⁿ − ψⁿ)/√5) — exact Binet, two powers + a reroute fan-out of n. nodes:
+    // [0 reroute, 1 power(φ), 2 power(ψ), 3 subtract, 4 divide, 5 round].
+    let binet: BodySpec = serde_json::from_value(serde_json::json!({
+        "nodes": [
+            { "type": "octans.core.reroute", "config": { "elem": "octans.f64" } },
+            { "type": "octans.math.math", "config": { "op": "power" } },
+            { "type": "octans.math.math", "config": { "op": "power" } },
+            { "type": "octans.math.math", "config": { "op": "subtract" } },
+            { "type": "octans.math.math", "config": { "op": "divide" } },
+            { "type": "octans.math.math", "config": { "op": "round" } },
+        ],
+        "edges": [
+            { "from": 0, "from_port": "out",   "to": 1, "to_port": "b" },
+            { "from": 0, "from_port": "out",   "to": 2, "to_port": "b" },
+            { "from": 1, "from_port": "value", "to": 3, "to_port": "a" },
+            { "from": 2, "from_port": "value", "to": 3, "to_port": "b" },
+            { "from": 3, "from_port": "value", "to": 4, "to_port": "a" },
+            { "from": 4, "from_port": "value", "to": 5, "to_port": "a" },
+        ],
+        "inputs":  [ { "name": "n", "node": 0, "port": "in" } ],
+        "outputs": [ { "name": "fib", "node": 5, "port": "value" } ],
+        "defaults": [
+            { "node": 1, "port": "a", "value": phi },
+            { "node": 2, "port": "a", "value": psi },
+            { "node": 4, "port": "b", "value": sqrt5 },
+        ],
+    }))
+    .unwrap();
 
+    let closed_tpl =
+        GroupTemplate::from_spec("closed", closed.clone(), facs.clone(), g.registry()).unwrap();
+    let binet_tpl =
+        GroupTemplate::from_spec("binet", binet.clone(), facs, g.registry()).unwrap();
     let strat = Strategy::builder()
-        .group("closed", &closed)
-        .group("binet", &binet)
+        .group("closed", &closed_tpl)
+        .group("binet", &binet_tpl)
         .build();
     let handle = strat.handle();
     let s = g.add(strat);
@@ -356,7 +403,24 @@ pub fn fib_scene() -> (Graph, Mira, Vec<(NodeId, StrategyHandle)>) {
     g.connect(s, "fib", report, "value").unwrap();
 
     let engine = Mira::compile(&g).expect("fib scene compiles");
-    (g, engine, vec![(s, handle)])
+    let mut composites = std::collections::HashMap::new();
+    composites.insert(
+        s.0,
+        crate::CompositeInfo {
+            kind: "strategy".into(),
+            branches: vec!["closed".into(), "binet".into()],
+            count: 0,
+            labels: vec!["closed".into(), "binet".into()],
+        },
+    );
+    Scene {
+        graph: g,
+        engine,
+        strategies: vec![(s, handle)],
+        templates: vec![("closed".into(), closed), ("binet".into(), binet)],
+        composites,
+        frames: Vec::new(),
+    }
 }
 
 /// A tour of the math/logic library: `Time → ×0.15 → sin → MapRange[60..200] → byte` animates a
@@ -767,6 +831,12 @@ mod tests {
     fn fib_scene_computes_and_is_tunable() {
         let mut s = SceneKind::Fib.build();
         assert_eq!(s.strategies.len(), 1);
+        // editor metadata so the strategy is a VISIBLE, openable container (was code-authored,
+        // hence un-openable): two branch templates + the composite registration as a strategy.
+        assert_eq!(s.templates.len(), 2, "both variants are data templates");
+        let info = s.composites.values().next().expect("one composite");
+        assert_eq!(info.kind, "strategy");
+        assert_eq!(info.branches, vec!["closed", "binet"]);
         let (node, handle) = s.strategies[0].clone();
         assert_eq!(handle.variant_count(), 2, "two fib implementations to compare");
         let t = s.engine.run_tick(&s.graph);

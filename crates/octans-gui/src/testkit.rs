@@ -736,6 +736,44 @@ mod tests {
         );
     }
 
+    /// The fib strategy is a visible, openable container: enter it, edit a branch, exit — the
+    /// change round-trips into the strategy's template (was impossible when code-authored).
+    #[test]
+    fn fib_strategy_is_openable_and_editable() {
+        let mut h = Harness::new(SceneKind::Fib);
+        let cid = *h.app.composite_branches.keys().next().unwrap();
+        assert_eq!(h.app.composite_branches[&cid].kind, "strategy");
+        h.app.enter_composite(cid);
+        assert!(!h.app.edit_stack.is_empty(), "entered the strategy body");
+        assert!(h.app.edit_error.is_none(), "{:?}", h.app.edit_error);
+        // the "closed" branch body has its three math nodes visible (plus gi/go)
+        let maths = h
+            .app
+            .graph
+            .nodes()
+            .filter(|(_, n)| n.node_type() == "octans.math.math")
+            .count();
+        assert_eq!(maths, 3, "closed variant: power/divide/round on the canvas");
+        // edit the body (add a node), exit, and confirm it persisted into the template
+        let before = h
+            .app
+            .templates
+            .iter()
+            .find(|(n, _)| n == "closed")
+            .map(|(_, s)| s.nodes.len())
+            .unwrap();
+        h.app.add_node_from_catalog("octans.math.value").unwrap();
+        h.app.pop_level();
+        let after = h
+            .app
+            .templates
+            .iter()
+            .find(|(n, _)| n == "closed")
+            .map(|(_, s)| s.nodes.len())
+            .unwrap();
+        assert_eq!(after, before + 1, "editing the branch persisted to its template");
+    }
+
     #[test]
     fn right_click_on_a_wire_opens_the_link_menu() {
         let mut h = Harness::new(SceneKind::Diagnostics);
