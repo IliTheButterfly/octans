@@ -32,10 +32,11 @@ pub enum SceneKind {
     Playground,
     Branches,
     Loops,
+    Fib,
 }
 
 impl SceneKind {
-    pub const ALL: [SceneKind; 8] = [
+    pub const ALL: [SceneKind; 9] = [
         SceneKind::Blank,
         SceneKind::Tracker,
         SceneKind::Diagnostics,
@@ -44,6 +45,7 @@ impl SceneKind {
         SceneKind::Playground,
         SceneKind::Branches,
         SceneKind::Loops,
+        SceneKind::Fib,
     ];
 
     pub fn label(self) -> &'static str {
@@ -56,6 +58,7 @@ impl SceneKind {
             SceneKind::Playground => "playground",
             SceneKind::Branches => "branches",
             SceneKind::Loops => "loops",
+            SceneKind::Fib => "fib strategies",
         }
     }
     pub fn build(self) -> Scene {
@@ -78,6 +81,17 @@ impl SceneKind {
             SceneKind::Playground => Scene::plain(playground()),
             SceneKind::Branches => branches(),
             SceneKind::Loops => loops(),
+            SceneKind::Fib => {
+                let (graph, engine, strategies) = fib_scene();
+                Scene {
+                    graph,
+                    engine,
+                    strategies,
+                    templates: Vec::new(),
+                    composites: std::collections::HashMap::new(),
+                    frames: Vec::new(),
+                }
+            }
         }
     }
 }
@@ -280,6 +294,68 @@ pub fn strategy_scene() -> (Graph, Mira, Vec<(NodeId, StrategyHandle)>) {
     g.connect(s, "px", log, "value").unwrap();
 
     let engine = Mira::compile(&g).expect("strategy scene compiles");
+    (g, engine, vec![(s, handle)])
+}
+
+/// Compare implementations of the nth Fibonacci number by SPEED: a `Strategy` with two variants
+/// that give bit-identical results but do different amounts of work — full Binet
+/// `round((φⁿ − ψⁿ)/√5)` (two powers) vs. the shorter `round(φⁿ/√5)` (one power). Open the Pyxis
+/// panel and ⏱ Tune to benchmark them on this machine; live-switch the active one with no recompile.
+pub fn fib_scene() -> (Graph, Mira, Vec<(NodeId, StrategyHandle)>) {
+    let reg = scene_registry();
+    let mut g = Graph::new(reg);
+    let sqrt5 = 5f64.sqrt();
+    let phi = (1.0 + sqrt5) / 2.0;
+    let psi = (1.0 - sqrt5) / 2.0;
+    let f64_ty = octans_core::TypeSpec::scalar("octans.f64");
+
+    // fib(n) = round((φⁿ − ψⁿ)/√5) — exact Binet, two powers + a fan-out of n.
+    let ty = f64_ty.clone();
+    let binet = group("binet", move |gg| {
+        let fan = gg.add(Reroute::new_dyn(ty.clone()));
+        let p1 = gg.add(Math { op: "power".into() });
+        let p2 = gg.add(Math { op: "power".into() });
+        let sub = gg.add(Math { op: "subtract".into() });
+        let div = gg.add(Math { op: "divide".into() });
+        let rnd = gg.add(Math { op: "round".into() });
+        gg.default_value(p1, "a", octans_core::Value::new(phi));
+        gg.default_value(p2, "a", octans_core::Value::new(psi));
+        gg.default_value(div, "b", octans_core::Value::new(sqrt5));
+        gg.connect(fan, "out", p1, "b");
+        gg.connect(fan, "out", p2, "b");
+        gg.connect(p1, "value", sub, "a");
+        gg.connect(p2, "value", sub, "b");
+        gg.connect(sub, "value", div, "a");
+        gg.connect(div, "value", rnd, "a");
+        gg.input("n", fan, "in");
+        gg.output("fib", rnd, "value");
+    });
+
+    // fib(n) = round(φⁿ/√5) — the shorter form (drops ψⁿ; identical after rounding for n ≥ 0).
+    let closed = group("closed", move |gg| {
+        let p = gg.add(Math { op: "power".into() });
+        let div = gg.add(Math { op: "divide".into() });
+        let rnd = gg.add(Math { op: "round".into() });
+        gg.default_value(p, "a", octans_core::Value::new(phi));
+        gg.default_value(div, "b", octans_core::Value::new(sqrt5));
+        gg.connect(p, "value", div, "a");
+        gg.connect(div, "value", rnd, "a");
+        gg.input("n", p, "b");
+        gg.output("fib", rnd, "value");
+    });
+
+    let strat = Strategy::builder()
+        .group("closed", &closed)
+        .group("binet", &binet)
+        .build();
+    let handle = strat.handle();
+    let s = g.add(strat);
+    let n = g.add(FloatValue { value: 25.0 });
+    g.connect(n, "value", s, "n").unwrap();
+    let report = g.add(Log::<f64>::info("fib"));
+    g.connect(s, "fib", report, "value").unwrap();
+
+    let engine = Mira::compile(&g).expect("fib scene compiles");
     (g, engine, vec![(s, handle)])
 }
 
@@ -685,6 +761,27 @@ mod tests {
             res[0].rejected.is_empty(),
             "the two variants are equivalent"
         );
+    }
+
+    #[test]
+    fn fib_scene_computes_and_is_tunable() {
+        let mut s = SceneKind::Fib.build();
+        assert_eq!(s.strategies.len(), 1);
+        let (node, handle) = s.strategies[0].clone();
+        assert_eq!(handle.variant_count(), 2, "two fib implementations to compare");
+        let t = s.engine.run_tick(&s.graph);
+        let fib = tick_out_f64(&t, node, "fib").expect("fib output");
+        assert_eq!(fib, 75025.0, "fib(25) = 75025");
+        // both variants give the same result → the tuner rejects neither
+        let res = s.engine.tune(
+            &s.graph,
+            &[(node, handle)],
+            octans_core::TuneConfig {
+                warmup: 1,
+                trials: 2,
+            },
+        );
+        assert!(res[0].rejected.is_empty(), "both fib variants are equivalent");
     }
 
     #[test]

@@ -21,6 +21,7 @@ fn main() -> eframe::Result<()> {
         Ok("playground") => SceneKind::Playground,
         Ok("branches") => SceneKind::Branches,
         Ok("loops") => SceneKind::Loops,
+        Ok("fib") => SceneKind::Fib,
         _ => SceneKind::Tracker,
     };
 
