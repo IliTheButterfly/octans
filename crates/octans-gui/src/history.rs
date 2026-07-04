@@ -136,6 +136,10 @@ pub enum EditAction {
         before: octans_core::BodySpec,
         after: octans_core::BodySpec,
         renames: Vec<(bool, String, String)>,
+        /// Parent-graph edges dropped because a boundary port was RETYPED or REMOVED (a rename is
+        /// migrated, not dropped). Undo restores them (the before-spec makes them fit again); redo
+        /// re-prunes. `(from, from_port, to, to_port)` on each composite using the template.
+        dropped_edges: Vec<EdgeRec>,
     },
     /// A composite (loop/switch/strategy/group/map) node was deleted. Forward tombstones it and
     /// drops its `composite_branches`/`strategies` bookkeeping; undo rebuilds it from `info`
@@ -531,6 +535,7 @@ impl OctansApp {
                 before,
                 after,
                 renames,
+                dropped_edges,
             } => {
                 let spec = if forward { after } else { before };
                 if let Some(slot) = self.templates.iter_mut().find(|(n, _)| n == name) {
@@ -547,12 +552,25 @@ impl OctansApp {
                     .filter(|(_, i)| i.branches.iter().any(|b| b == name))
                     .map(|(id, _)| *id)
                     .collect();
-                for cid in ids {
+                for cid in &ids {
                     for (is_input, old, new) in renames {
                         let (from, to) = if forward { (old, new) } else { (new, old) };
-                        self.migrate_composite_edge(cid, *is_input, from, to);
+                        self.migrate_composite_edge(*cid, *is_input, from, to);
                     }
                 }
+                if forward {
+                    // Redo: a retyped/removed boundary orphans its wires again — drop them.
+                    for cid in &ids {
+                        let _ = self.graph.prune_orphan_edges(NodeId(*cid));
+                    }
+                } else {
+                    // Undo: the before-spec makes the retyped/removed ports fit again — restore
+                    // the wires that were dropped when the interface changed.
+                    for (f, fp, t, tp) in dropped_edges {
+                        let _ = self.graph.connect(NodeId(*f), fp, NodeId(*t), tp);
+                    }
+                }
+                self.recompile();
             }
             EditAction::DeleteComposite {
                 id,

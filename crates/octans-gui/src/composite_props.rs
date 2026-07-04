@@ -642,14 +642,10 @@ impl OctansApp {
         else {
             return;
         };
-        self.push_edit(EditAction::InterfaceEdit {
-            name: tname.to_string(),
-            before,
-            after: after.clone(),
-            renames: renames.clone(),
-        });
+        // Apply forward FIRST (so we can capture which parent edges a retype/removal orphans),
+        // then record the edit with those dropped edges for undo.
         if let Some(slot) = self.templates.iter_mut().find(|(n, _)| n == tname) {
-            slot.1 = after;
+            slot.1 = after.clone();
         }
         self.rebuild_composites_using(tname);
         let ids: Vec<usize> = self
@@ -658,11 +654,27 @@ impl OctansApp {
             .filter(|(_, i)| i.branches.iter().any(|b| b == tname))
             .map(|(id, _)| *id)
             .collect();
-        for cid in ids {
+        for cid in &ids {
             for (is_input, old, new) in &renames {
-                self.migrate_composite_edge(cid, *is_input, old, new);
+                self.migrate_composite_edge(*cid, *is_input, old, new);
             }
         }
+        // A retyped or removed boundary leaves its parent wires dangling — prune them, recording
+        // each so undo can restore it (a rename is migrated above, never dropped here).
+        let mut dropped_edges: Vec<crate::history::EdgeRec> = Vec::new();
+        for cid in &ids {
+            for (f, fp, t, tp) in self.graph.prune_orphan_edges(NodeId(*cid)) {
+                dropped_edges.push((f.0, fp, t.0, tp));
+            }
+        }
+        self.push_edit(EditAction::InterfaceEdit {
+            name: tname.to_string(),
+            before,
+            after,
+            renames,
+            dropped_edges,
+        });
+        self.recompile();
         self.edit_error = None;
     }
 
@@ -1665,6 +1677,76 @@ mod interface_tests {
             .outputs()
             .iter()
             .any(|p| p.name == "extra"));
+    }
+
+    /// Retyping a boundary port (inside the body) makes the parent's wire on that port incompatible,
+    /// so it's dropped on exit — and undo must restore BOTH the old type and the dropped wire.
+    #[test]
+    fn retype_boundary_drops_outer_edge_then_undo_restores_it() {
+        use octans_core::NodeId;
+        let mut app = OctansApp::from_scene(SceneKind::Diagnostics);
+        app.add_blank_zone("group");
+        let grp = app
+            .graph
+            .nodes()
+            .find(|(_, n)| n.node_type() == "octans.core.group")
+            .map(|(id, _)| id)
+            .unwrap();
+        // wire an f64 source into the group's "value" input
+        let src = app
+            .add_node_with_config("octans.math.value", serde_json::json!({ "value": 1.0 }))
+            .unwrap();
+        assert!(app.try_connect(src, "value", grp, "value"));
+        assert!(app.graph.has_edge(src, "value", grp, "value"));
+
+        // go inside and retype the "value" input boundary f64 → i64
+        app.enter_composite(grp.0);
+        let gi = app
+            .graph
+            .nodes()
+            .find(|(_, n)| n.node_type() == octans_core::GROUP_INPUT_TYPE)
+            .map(|(id, _)| id)
+            .unwrap();
+        app.retype_group_port(gi.0, "value", "octans.i64");
+        app.pop_level();
+
+        // the group's "value" is now i64 and the incompatible outer wire was dropped
+        assert!(
+            app.graph
+                .node(grp)
+                .unwrap()
+                .inputs()
+                .iter()
+                .any(|p| p.name == "value" && p.ty.id == "octans.i64"),
+            "boundary retyped to i64: {:?}",
+            app.graph
+                .node(grp)
+                .unwrap()
+                .inputs()
+                .iter()
+                .map(|p| (p.name, p.ty.id))
+                .collect::<Vec<_>>()
+        );
+        assert!(
+            !app.graph.has_edge(src, "value", grp, "value"),
+            "the now-incompatible outer wire was dropped"
+        );
+
+        // undo → f64 boundary back AND the wire restored (was previously non-undoable)
+        app.undo();
+        assert!(
+            app.graph
+                .node(grp)
+                .unwrap()
+                .inputs()
+                .iter()
+                .any(|p| p.name == "value" && p.ty.id == "octans.f64"),
+            "undo restored the f64 boundary"
+        );
+        assert!(
+            app.graph.has_edge(NodeId(src.0), "value", NodeId(grp.0), "value"),
+            "undo restored the dropped outer wire"
+        );
     }
 }
 

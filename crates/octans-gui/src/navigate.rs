@@ -283,25 +283,19 @@ impl OctansApp {
         self.containers.clear();
         self.reset_nav_transient();
 
-        // Write the edited body back (validates + rebuilds composites + records a TemplateEdit),
-        // but only if it actually changed — a no-op enter→exit must not touch undo/redo history.
+        // Write the edited body back, but only if it actually changed — a no-op enter→exit must
+        // not touch undo/redo history. `apply_interface_edit` rebuilds every composite using the
+        // template, migrates the parent's wires across boundary RENAMES, and prunes (undoably) the
+        // wires a RETYPE or REMOVAL orphans — recording it all as one InterfaceEdit. For a
+        // brand-new template (no `before`) there are no parent wires yet, so just register it.
         match self.templates.iter().find(|(n, _)| *n == name) {
             Some((_, cur)) => {
                 let unchanged = serde_json::to_value(cur).ok() == serde_json::to_value(&spec).ok();
                 if !unchanged {
-                    self.set_template_undoable(&name, spec, false);
+                    self.apply_interface_edit(&name, spec, level.renames.clone());
                 }
             }
             None => self.templates.push((name, spec)),
-        }
-        // Interface renames made inside the body change the composite node's port names, which
-        // would orphan the parent's wires — migrate them to the new names, then prune anything
-        // left dangling (e.g. a removed boundary).
-        for (is_input, old, new) in &level.renames {
-            self.migrate_composite_edge(level.composite_id, *is_input, old, new);
-        }
-        if !level.renames.is_empty() {
-            let _ = self.graph.prune_orphan_edges(NodeId(level.composite_id));
         }
         self.rebuild_after_edit();
     }
