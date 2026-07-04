@@ -254,13 +254,13 @@ impl OctansApp {
         // events directly (only reached when no text widget wants the keyboard — see the guard
         // above). Ctrl+X = Blender's dissolve (delete but heal the wire); Paste's OS text is
         // ignored (we paste our in-memory subgraph).
-        let (do_copy, do_cut, do_paste) = ctx.input(|i| {
-            let (mut c, mut x, mut v) = (false, false, false);
+        let (do_copy, do_cut, paste_text) = ctx.input(|i| {
+            let (mut c, mut x, mut v) = (false, false, None);
             for e in &i.events {
                 match e {
                     egui::Event::Copy => c = true,
                     egui::Event::Cut => x = true,
-                    egui::Event::Paste(_) => v = true,
+                    egui::Event::Paste(s) => v = Some(s.clone()),
                     _ => {}
                 }
             }
@@ -268,11 +268,18 @@ impl OctansApp {
         });
         if do_copy {
             self.copy_selection();
+            // Mirror the copied subgraph to the OS clipboard so another Octans window can paste it.
+            if let Some(t) = self.clipboard_to_text() {
+                ctx.copy_text(t);
+            }
         }
         if do_cut {
             self.dissolve_selection();
         }
-        if do_paste {
+        if let Some(text) = paste_text {
+            // Prefer an Octans doc from the OS clipboard (cross-window paste); otherwise fall back
+            // to whatever's in the in-memory clipboard (same-session copy).
+            self.load_clipboard_from_text(&text);
             self.paste_clipboard();
         }
         let fired: Vec<KeyAction> = ctx.input(|i| {

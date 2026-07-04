@@ -3,8 +3,57 @@
 //! undoable (single edits or a `Compound`), all operate on `sel_set` (∪ the active `selected`).
 
 use crate::history::{EdgeRec, EditAction};
-use crate::OctansApp;
+use crate::{ClipComposite, OctansApp};
 use octans_core::NodeId;
+
+/// The clipboard serialized for the OS text clipboard, so a subgraph copied in one Octans window
+/// can be pasted into another. Wrapped under a marker key so we ignore unrelated pasted text.
+#[derive(serde::Serialize, serde::Deserialize)]
+pub(crate) struct ClipboardDoc {
+    pub spec: octans_core::BodySpec,
+    #[serde(default)]
+    pub layout: Vec<(f32, f32)>,
+    #[serde(default)]
+    pub composites: Vec<ClipComposite>,
+}
+
+impl OctansApp {
+    /// The current clipboard as OS-clipboard text (a `{"octans_clip": …}` JSON doc), if non-empty.
+    pub(crate) fn clipboard_to_text(&self) -> Option<String> {
+        let spec = self.clipboard.clone()?;
+        let doc = ClipboardDoc {
+            spec,
+            layout: self.clipboard_layout.iter().map(|v| (v.x, v.y)).collect(),
+            composites: self.clipboard_composites.clone(),
+        };
+        serde_json::to_string(&serde_json::json!({ "octans_clip": doc })).ok()
+    }
+
+    /// If `text` is an Octans clipboard doc, load it into the in-memory clipboard (so a subsequent
+    /// `paste_clipboard` places it). Returns whether it was ours — foreign text is ignored.
+    pub(crate) fn load_clipboard_from_text(&mut self, text: &str) -> bool {
+        let Ok(v) = serde_json::from_str::<serde_json::Value>(text) else {
+            return false;
+        };
+        let Some(inner) = v.get("octans_clip") else {
+            return false;
+        };
+        let Ok(doc) = serde_json::from_value::<ClipboardDoc>(inner.clone()) else {
+            return false;
+        };
+        if doc.spec.nodes.is_empty() {
+            return false;
+        }
+        self.clipboard = Some(doc.spec);
+        self.clipboard_layout = doc
+            .layout
+            .into_iter()
+            .map(|(x, y)| eframe::egui::vec2(x, y))
+            .collect();
+        self.clipboard_composites = doc.composites;
+        true
+    }
+}
 
 impl OctansApp {
     /// The current selection as node ids (the active node + the multi-select set), live only.
@@ -1247,6 +1296,46 @@ mod splice_tests {
             octans_core::TOMBSTONE_TYPE,
             "the inserted reroute was removed too"
         );
+    }
+
+    /// Cross-window paste: a subgraph copied in one app serializes to OS-clipboard text and pastes
+    /// into a FRESH app (its in-memory clipboard empty) via that text alone.
+    #[test]
+    fn os_clipboard_text_round_trips_into_a_fresh_app() {
+        let mut src = OctansApp::from_scene(SceneKind::Diagnostics);
+        src.sel_set.insert(0);
+        src.sel_set.insert(1);
+        src.copy_selection();
+        let text = src.clipboard_to_text().expect("clipboard serialized to text");
+
+        let mut dst = OctansApp::from_scene(SceneKind::Diagnostics);
+        assert!(dst.clipboard.is_none(), "fresh app has an empty clipboard");
+        assert!(dst.load_clipboard_from_text(&text), "our doc was recognised");
+        let before = dst.graph.node_count();
+        dst.paste_clipboard();
+        assert_eq!(dst.graph.node_count(), before + 2, "two nodes pasted from text");
+        assert!(
+            !dst.load_clipboard_from_text("not our clipboard"),
+            "foreign text is ignored"
+        );
+    }
+
+    /// A copied COMPOSITE survives the OS-clipboard text round-trip (its bodies travel along).
+    #[test]
+    fn os_clipboard_text_carries_composites() {
+        let mut src = OctansApp::from_scene(SceneKind::Tracker);
+        let map = *src.composite_branches.keys().next().unwrap();
+        src.sel_set.insert(map);
+        src.copy_selection();
+        let text = src.clipboard_to_text().unwrap();
+
+        let mut dst = OctansApp::from_scene(SceneKind::Tracker);
+        assert!(dst.load_clipboard_from_text(&text));
+        assert!(!dst.clipboard_composites.is_empty(), "composite carried in the text");
+        let comps_before = dst.composite_branches.len();
+        dst.paste_clipboard();
+        assert!(dst.edit_error.is_none(), "{:?}", dst.edit_error);
+        assert_eq!(dst.composite_branches.len(), comps_before + 1, "composite pasted from text");
     }
 
     /// The link-menu's "Delete Link" drops just that wire, undoably.

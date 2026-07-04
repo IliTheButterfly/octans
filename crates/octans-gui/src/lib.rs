@@ -83,7 +83,7 @@ impl CompositeInfo {
 /// A composite node captured for the clipboard: which flat-`BodySpec` slot it occupies, its
 /// `CompositeInfo`, and the private (zone) body specs it references — carried along so paste can
 /// re-register them fresh and rebuild the closure-backed node the flat spec can't express.
-#[derive(Clone)]
+#[derive(Clone, serde::Serialize, serde::Deserialize)]
 pub struct ClipComposite {
     pub local: usize,
     pub info: CompositeInfo,
