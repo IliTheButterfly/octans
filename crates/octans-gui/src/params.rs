@@ -113,6 +113,111 @@ pub(crate) fn schema_editor(
     changed
 }
 
+/// Prettify an enum option id for display: `less_than` → `Less Than`, `atan2` → `Atan2`.
+pub(crate) fn pretty_op(op: &str) -> String {
+    op.split('_')
+        .map(|w| {
+            let mut c = w.chars();
+            match c.next() {
+                Some(f) => f.to_uppercase().collect::<String>() + c.as_str(),
+                None => String::new(),
+            }
+        })
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
+/// Blender's Math/Vector-Math operation groups. `None` for ops we don't categorize.
+fn op_category(op: &str) -> Option<&'static str> {
+    Some(match op {
+        "add" | "subtract" | "multiply" | "divide" | "multiply_add" | "power" | "log" | "sqrt"
+        | "exp" | "abs" | "cross" | "scale" | "normalize" | "negate" => "Functions",
+        "min" | "max" | "less_than" | "greater_than" | "sign" | "compare" => "Comparison",
+        "round" | "floor" | "ceil" | "trunc" | "fract" | "modulo" | "wrap" | "snap"
+        | "ping_pong" => "Rounding",
+        "sin" | "cos" | "tan" | "asin" | "acos" | "atan" | "atan2" | "sinh" | "cosh" | "tanh" => {
+            "Trigonometric"
+        }
+        "radians" | "degrees" => "Conversion",
+        "lerp" => "Interpolation",
+        _ => return None,
+    })
+}
+
+/// Group enum options into Blender-style categories (in display order), or `None` when the option
+/// set isn't a known math family (few options, or any option we don't categorize) — those render
+/// as a plain single-column list.
+fn categorized(options: &[&str]) -> Option<Vec<(&'static str, Vec<String>)>> {
+    const ORDER: &[&str] = &[
+        "Functions",
+        "Comparison",
+        "Rounding",
+        "Trigonometric",
+        "Conversion",
+        "Interpolation",
+    ];
+    if options.len() < 8 || options.iter().any(|o| op_category(o).is_none()) {
+        return None;
+    }
+    let mut groups: Vec<(&'static str, Vec<String>)> =
+        ORDER.iter().map(|c| (*c, Vec::new())).collect();
+    for o in options {
+        if let Some(cat) = op_category(o) {
+            if let Some(g) = groups.iter_mut().find(|(n, _)| *n == cat) {
+                g.1.push((*o).to_string());
+            }
+        }
+    }
+    groups.retain(|(_, v)| !v.is_empty());
+    Some(groups)
+}
+
+/// A dropdown over string `options`, showing the current value and returning the newly-picked one
+/// (or `None`). Known math families render Blender-style as multiple category columns; everything
+/// else is a plain list. Shared by the properties panel and the on-node operation dropdown.
+pub(crate) fn enum_dropdown(
+    ui: &mut egui::Ui,
+    id_salt: impl std::hash::Hash,
+    current: &str,
+    options: &[&'static str],
+    width: f32,
+) -> Option<String> {
+    let mut chosen = None;
+    let mut combo = egui::ComboBox::from_id_salt(id_salt).selected_text(pretty_op(current));
+    if width > 0.0 {
+        combo = combo.width(width);
+    }
+    combo.show_ui(ui, |ui| {
+        match categorized(options) {
+            Some(groups) => {
+                ui.horizontal_top(|ui| {
+                    for (cat, ops) in &groups {
+                        ui.vertical(|ui| {
+                            ui.strong(*cat);
+                            for o in ops {
+                                if ui.selectable_label(current == o, pretty_op(o)).clicked()
+                                    && current != o
+                                {
+                                    chosen = Some(o.clone());
+                                }
+                            }
+                        });
+                        ui.add_space(6.0);
+                    }
+                });
+            }
+            None => {
+                for o in options {
+                    if ui.selectable_label(current == *o, pretty_op(o)).clicked() && current != *o {
+                        chosen = Some((*o).to_string());
+                    }
+                }
+            }
+        }
+    });
+    chosen
+}
+
 /// Kinds that want the full panel width (label above) instead of an inline label+widget row.
 fn wide_kind(kind: &ParamKind) -> bool {
     matches!(
@@ -131,18 +236,13 @@ fn field_widget(
     match kind {
         ParamKind::Enum { options } => {
             let cur = v.as_str().unwrap_or("").to_string();
-            let mut changed = false;
-            egui::ComboBox::from_id_salt(("param-enum", ui.id(), name))
-                .selected_text(cur.clone())
-                .show_ui(ui, |ui| {
-                    for opt in options {
-                        if ui.selectable_label(cur == *opt, *opt).clicked() && cur != *opt {
-                            *v = Value::String((*opt).to_string());
-                            changed = true;
-                        }
-                    }
-                });
-            changed
+            if let Some(picked) = enum_dropdown(ui, ("param-enum", ui.id(), name), &cur, options, 0.0)
+            {
+                *v = Value::String(picked);
+                true
+            } else {
+                false
+            }
         }
         ParamKind::TypeId => {
             let cur = v.as_str().unwrap_or("").to_string();
@@ -433,6 +533,30 @@ fn edit_number(ui: &mut egui::Ui, value: &mut Value) -> bool {
 mod tests {
     use super::*;
     use octans_core::ParamKind;
+
+    #[test]
+    fn pretty_op_titlecases() {
+        assert_eq!(pretty_op("less_than"), "Less Than");
+        assert_eq!(pretty_op("multiply_add"), "Multiply Add");
+        assert_eq!(pretty_op("sin"), "Sin");
+    }
+
+    #[test]
+    fn math_ops_group_into_blender_categories() {
+        // The full Math op set → categorized into columns (order preserved).
+        let math = [
+            "add", "subtract", "multiply", "divide", "min", "max", "sin", "cos", "round", "floor",
+            "radians", "degrees", "compare",
+        ];
+        let groups = categorized(&math).expect("math is categorized");
+        let names: Vec<&str> = groups.iter().map(|(c, _)| *c).collect();
+        assert_eq!(
+            names,
+            vec!["Functions", "Comparison", "Rounding", "Trigonometric", "Conversion"]
+        );
+        // A small / unknown enum (e.g. a diag level) stays a flat list.
+        assert!(categorized(&["debug", "info", "warn"]).is_none());
+    }
 
     #[test]
     fn number_flavors_are_preserved_by_from() {

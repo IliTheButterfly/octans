@@ -200,6 +200,7 @@ impl OctansApp {
                     octans_core::ParamKind::Bool
                         | octans_core::ParamKind::Int { .. }
                         | octans_core::ParamKind::Float { .. }
+                        | octans_core::ParamKind::Enum { .. }
                 )
             })
             .map(|f| {

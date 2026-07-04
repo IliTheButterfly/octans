@@ -14,9 +14,11 @@ fn vec_graph(op: &str, a: [f64; 3], b: [f64; 3], s: f64) -> [f64; 3] {
         g.add(PtSource(b)),
         g.add(FloatValue { value: s }),
     );
-    g.connect(va, "out", m, "a").unwrap();
-    g.connect(vb, "out", m, "b").unwrap();
-    g.connect(vs, "value", m, "s").unwrap();
+    // VectorMath now exposes only the ports its op uses (e.g. `cross` has no `s`, `normalize` no
+    // `b`), so connect what exists and ignore the rest — unfed ports fall back to their defaults.
+    let _ = g.connect(va, "out", m, "a");
+    let _ = g.connect(vb, "out", m, "b");
+    let _ = g.connect(vs, "value", m, "s");
     let mut e = Mira::compile(&g).unwrap();
     e.run_tick(&g)
         .output(m, "vector")

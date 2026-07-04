@@ -1170,19 +1170,29 @@ impl OctansApp {
                     let ptop = wr.top() + self.pins_top(vn.id.0) + n_pins as f32 * PIN_ROW;
                     for (k, (name, kind, cur)) in params.iter().enumerate() {
                         let wy = ptop + (k as f32 + 0.5) * PIN_ROW;
-                        painter.text(
-                            cam.to_screen(pos2(wr.left() + 8.0, wy), origin),
-                            Align2::LEFT_CENTER,
-                            name,
-                            pin_font.clone(),
-                            Color32::from_gray(190),
-                        );
-                        let w = 62.0 * zoom;
-                        let field = egui::Rect::from_min_size(
-                            cam.to_screen(pos2(wr.right() - 8.0, wy), origin)
-                                - egui::vec2(w, 8.0 * zoom),
-                            egui::vec2(w, 16.0 * zoom),
-                        );
+                        let is_enum = matches!(kind, octans_core::ParamKind::Enum { .. });
+                        // Enum (operation) dropdowns fill the whole row like Blender's Math node
+                        // header — no left label. Scalars keep a left name + a right-aligned box.
+                        let field = if is_enum {
+                            egui::Rect::from_min_max(
+                                cam.to_screen(pos2(wr.left() + 8.0, wy - 8.0), origin),
+                                cam.to_screen(pos2(wr.right() - 8.0, wy + 8.0), origin),
+                            )
+                        } else {
+                            painter.text(
+                                cam.to_screen(pos2(wr.left() + 8.0, wy), origin),
+                                Align2::LEFT_CENTER,
+                                name,
+                                pin_font.clone(),
+                                Color32::from_gray(190),
+                            );
+                            let w = 62.0 * zoom;
+                            egui::Rect::from_min_size(
+                                cam.to_screen(pos2(wr.right() - 8.0, wy), origin)
+                                    - egui::vec2(w, 8.0 * zoom),
+                                egui::vec2(w, 16.0 * zoom),
+                            )
+                        };
                         zoomed_widget(ui, zoom, |ui| match kind {
                             octans_core::ParamKind::Bool => {
                                 let mut b = cur.as_bool().unwrap_or(false);
@@ -1212,6 +1222,24 @@ impl OctansApp {
                                 if ui.put(field, dv).changed() {
                                     param_edits.push((vn.id.0, name.clone(), serde_json::json!(v)));
                                 }
+                            }
+                            octans_core::ParamKind::Enum { options } => {
+                                let curs = cur.as_str().unwrap_or("").to_string();
+                                ui.allocate_new_ui(egui::UiBuilder::new().max_rect(field), |ui| {
+                                    if let Some(picked) = crate::params::enum_dropdown(
+                                        ui,
+                                        ("on-node-op", vn.id.0, name.as_str()),
+                                        &curs,
+                                        options,
+                                        field.width(),
+                                    ) {
+                                        param_edits.push((
+                                            vn.id.0,
+                                            name.clone(),
+                                            serde_json::json!(picked),
+                                        ));
+                                    }
+                                });
                             }
                             _ => {}
                         });

@@ -550,6 +550,33 @@ mod tests {
         );
     }
 
+    /// Changing a VectorMath op reshapes its input ports (dynamic arity, like scalar Math) and
+    /// prunes any wire into a port the new op no longer has.
+    #[test]
+    fn vector_math_reshapes_ports_and_prunes_on_op_change() {
+        let mut app = OctansApp::from_scene(SceneKind::Diagnostics);
+        let vm = app.add_node_from_catalog("octans.vector.math").unwrap(); // op "add" → a, b
+        let src = app.add_node_from_catalog("octans.vector.combine_xyz").unwrap(); // out: vector
+        assert!(app.try_connect(src, "vector", vm, "b"), "{:?}", app.edit_error);
+        let ports = |app: &OctansApp| -> Vec<String> {
+            app.graph
+                .node(vm)
+                .unwrap()
+                .inputs()
+                .iter()
+                .map(|p| p.name.to_string())
+                .collect()
+        };
+        assert_eq!(ports(&app), vec!["a", "b"], "add exposes a,b");
+        // scale → ports (a, s); the wire into the now-absent `b` must be pruned.
+        app.set_param_field(vm.0, "op", serde_json::json!("scale"));
+        assert_eq!(ports(&app), vec!["a", "s"], "scale exposes a,s");
+        assert!(
+            !app.graph.has_edge(src, "vector", vm, "b"),
+            "the wire into the dropped `b` port was pruned"
+        );
+    }
+
     /// Alt+RMB lazy-connect wires two nodes regardless of drag direction: dragging the threshold
     /// onto the camera still makes cam.frame → threshold.image.
     #[test]

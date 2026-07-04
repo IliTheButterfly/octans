@@ -4,7 +4,7 @@
 
 use crate::Pt3;
 use octans_core::{
-    Catalog, Context, Inputs, Node, NodeRegistry, Outputs, PortSpec, RegisteredType,
+    Catalog, Context, Inputs, Node, NodeRegistry, Outputs, PortSpec, RegisteredType, Value,
 };
 use octans_macros::{node, NodeParams};
 use serde::{Deserialize, Serialize};
@@ -20,15 +20,20 @@ pub struct VectorMath {
     pub op: String,
 }
 
-#[node(id = "octans.vector.math", out = "vector", serde, params)]
+// Hand-written (not `#[node]`) so `inputs()` can vary with `op` like Blender's Vector Math and the
+// scalar `Math` node — the macro derives a FIXED input set. Unfed ports fall back to defaults.
 impl VectorMath {
-    fn process(
-        &self,
-        #[param(default = Pt3([0.0, 0.0, 0.0]))] a: &Pt3,
-        #[param(default = Pt3([0.0, 0.0, 0.0]))] b: &Pt3,
-        #[param(default = 1.0f64)] s: &f64,
-    ) -> Pt3 {
-        let (a, b, s) = (a.0, b.0, *s);
+    /// The input ports `op` consumes — the node exposes exactly these sockets.
+    fn ports(op: &str) -> &'static [&'static str] {
+        match op {
+            "normalize" | "negate" | "abs" | "floor" | "ceil" | "fract" => &["a"],
+            "scale" => &["a", "s"],
+            "lerp" => &["a", "b", "s"],
+            // add, subtract, multiply, divide, cross, min, max
+            _ => &["a", "b"],
+        }
+    }
+    fn eval(&self, a: [f64; 3], b: [f64; 3], s: f64) -> Pt3 {
         let map2 = |f: fn(f64, f64) -> f64| Pt3([f(a[0], b[0]), f(a[1], b[1]), f(a[2], b[2])]);
         let map1 = |f: fn(f64) -> f64| Pt3([f(a[0]), f(a[1]), f(a[2])]);
         match self.op.as_str() {
@@ -67,6 +72,52 @@ impl VectorMath {
     }
 }
 
+fn pt3_in(inputs: &Inputs, port: &str) -> [f64; 3] {
+    inputs
+        .get_value(port)
+        .and_then(|v| v.downcast_ref::<Pt3>())
+        .map(|p| p.0)
+        .unwrap_or([0.0; 3])
+}
+
+impl Node for VectorMath {
+    fn node_type(&self) -> &'static str {
+        "octans.vector.math"
+    }
+    fn to_json(&self) -> serde_json::Value {
+        serde_json::to_value(self).unwrap_or(serde_json::Value::Null)
+    }
+    fn param_schema(&self) -> Option<octans_core::ParamSchema> {
+        Some(Self::node_params())
+    }
+    fn inputs(&self) -> Vec<PortSpec> {
+        Self::ports(&self.op)
+            .iter()
+            .map(|&n| {
+                if n == "s" {
+                    PortSpec::with_default("s", f64::type_spec(), Value::new(1.0f64))
+                } else {
+                    PortSpec::with_default(n, Pt3::type_spec(), Value::new(Pt3([0.0; 3])))
+                }
+            })
+            .collect()
+    }
+    fn outputs(&self) -> Vec<PortSpec> {
+        vec![PortSpec::new("vector", Pt3::type_spec())]
+    }
+    fn process(&self, _c: &Context, _l: &mut dyn Any, inputs: &Inputs, outputs: &mut Outputs) {
+        let s = inputs
+            .get_value("s")
+            .and_then(|v| v.downcast_ref::<f64>())
+            .copied()
+            .unwrap_or(1.0);
+        outputs.set(
+            "vector",
+            self.eval(pt3_in(inputs, "a"), pt3_in(inputs, "b"), s),
+        );
+    }
+}
+
 /// Vector → scalar reductions.
 #[derive(Serialize, Deserialize, NodeParams)]
 pub struct VectorReduce {
@@ -75,14 +126,15 @@ pub struct VectorReduce {
     pub op: String,
 }
 
-#[node(id = "octans.vector.reduce", out = "value", serde, params)]
 impl VectorReduce {
-    fn process(
-        &self,
-        #[param(default = Pt3([0.0, 0.0, 0.0]))] a: &Pt3,
-        #[param(default = Pt3([0.0, 0.0, 0.0]))] b: &Pt3,
-    ) -> f64 {
-        let (a, b) = (a.0, b.0);
+    /// `length` consumes only `a`; `dot`/`distance` consume `a` and `b`.
+    fn ports(op: &str) -> &'static [&'static str] {
+        match op {
+            "length" => &["a"],
+            _ => &["a", "b"],
+        }
+    }
+    fn eval(&self, a: [f64; 3], b: [f64; 3]) -> f64 {
         match self.op.as_str() {
             "dot" => a[0] * b[0] + a[1] * b[1] + a[2] * b[2],
             "length" => (a[0] * a[0] + a[1] * a[1] + a[2] * a[2]).sqrt(),
@@ -92,6 +144,33 @@ impl VectorReduce {
             }
             _ => 0.0,
         }
+    }
+}
+
+impl Node for VectorReduce {
+    fn node_type(&self) -> &'static str {
+        "octans.vector.reduce"
+    }
+    fn to_json(&self) -> serde_json::Value {
+        serde_json::to_value(self).unwrap_or(serde_json::Value::Null)
+    }
+    fn param_schema(&self) -> Option<octans_core::ParamSchema> {
+        Some(Self::node_params())
+    }
+    fn inputs(&self) -> Vec<PortSpec> {
+        Self::ports(&self.op)
+            .iter()
+            .map(|&n| PortSpec::with_default(n, Pt3::type_spec(), Value::new(Pt3([0.0; 3]))))
+            .collect()
+    }
+    fn outputs(&self) -> Vec<PortSpec> {
+        vec![PortSpec::new("value", f64::type_spec())]
+    }
+    fn process(&self, _c: &Context, _l: &mut dyn Any, inputs: &Inputs, outputs: &mut Outputs) {
+        outputs.set(
+            "value",
+            self.eval(pt3_in(inputs, "a"), pt3_in(inputs, "b")),
+        );
     }
 }
 
