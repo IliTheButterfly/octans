@@ -2099,6 +2099,22 @@ impl OctansApp {
         if id == fromn || id == ton {
             return false;
         }
+        // A reroute adapts to the wire it's dropped on (the palette reroute is hardcoded f64, so
+        // otherwise it could only splice f64 wires). Rebuild it with the wire's element type.
+        if self.graph.node(id).map(|n| n.node_type()) == Some("octans.core.reroute") {
+            if let Some(ty) = self
+                .graph
+                .node(fromn)
+                .and_then(|n| n.outputs().into_iter().find(|p| p.name == fp).map(|p| p.ty))
+            {
+                if let Some(nn) = self
+                    .node_registry
+                    .build("octans.core.reroute", &serde_json::json!({ "elem": ty.id }))
+                {
+                    self.graph.replace_node(id, nn);
+                }
+            }
+        }
         let in_port = self.graph.node(id).and_then(|n| {
             n.inputs()
                 .into_iter()

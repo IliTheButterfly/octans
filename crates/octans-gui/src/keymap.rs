@@ -54,6 +54,8 @@ pub enum KeyAction {
     Dissolve,
     /// Arm the knife: the next left-drag cuts crossed wires (Blender's K; also Ctrl+RMB).
     Knife,
+    /// Open the searchable add-node menu at the viewport centre (Blender's F3 operator search).
+    Search,
 }
 
 #[derive(Clone)]
@@ -216,6 +218,12 @@ pub fn default_keymap() -> Vec<Keybind> {
             Knife,
             "knife: next drag cuts crossed wires (or Ctrl+RMB)",
         ),
+        kb(
+            F3,
+            (false, false, false),
+            Search,
+            "search & add a node (type to filter; picks land in view)",
+        ),
     ]
 }
 
@@ -352,6 +360,15 @@ impl OctansApp {
                 KeyAction::Grab => self.begin_grab(),
                 KeyAction::Dissolve => self.dissolve_selection(),
                 KeyAction::Knife => self.knife_arm = true,
+                KeyAction::Search => {
+                    // Open the add menu near the viewport centre; the chosen node lands there.
+                    let center = self.view_center_world();
+                    let screen = (self.canvas_size * 0.5).to_pos2();
+                    self.add_menu_at = Some((screen, center));
+                    self.add_menu_filter.clear();
+                    self.pending_wire = None;
+                    self.last_cursor_world = center;
+                }
             }
         }
     }

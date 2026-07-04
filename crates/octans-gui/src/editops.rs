@@ -1058,6 +1058,27 @@ mod splice_tests {
         );
     }
 
+    /// A reroute dropped on a wire adapts to that wire's type (the palette reroute is f64, but it
+    /// can splice an image wire — retyping itself to image).
+    #[test]
+    fn reroute_adapts_to_the_wire_type_on_splice() {
+        let mut app = OctansApp::from_scene(SceneKind::Diagnostics);
+        let (cam, thr) = (NodeId(0), NodeId(1));
+        assert!(app.graph.has_edge(cam, "frame", thr, "image"), "an image wire");
+        let rr = app.add_node_from_catalog("octans.core.reroute").unwrap(); // f64 by default
+        assert!(
+            app.splice_node_into_edge(rr, cam, "frame", thr, "image"),
+            "reroute splices onto the image wire (adapts its type)"
+        );
+        assert!(app.graph.edges().any(|e| e.from == cam && e.to == rr));
+        assert!(app.graph.edges().any(|e| e.from == rr && e.to == thr));
+        assert_eq!(
+            app.graph.node(rr).unwrap().outputs()[0].ty.id,
+            "octans.std.image",
+            "the reroute retyped to the wire's element type"
+        );
+    }
+
     /// Dropping a node on the cam→threshold wire splices it: cam→X and X→threshold, the direct
     /// edge gone; one undo restores the original wire and removes the splice.
     #[test]
