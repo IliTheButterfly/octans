@@ -737,6 +737,38 @@ mod tests {
     }
 
     #[test]
+    fn right_click_on_a_wire_opens_the_link_menu() {
+        let mut h = Harness::new(SceneKind::Diagnostics);
+        let (cam, thr) = (NodeId(0), NodeId(1));
+        assert!(h.app.graph.has_edge(cam, "frame", thr, "image"));
+        // spread the two nodes so the wire has a long, near-horizontal mid-span to click
+        h.app.manual_pos.insert(cam.0, pos2(60.0, 120.0));
+        h.app.manual_pos.insert(thr.0, pos2(460.0, 120.0));
+        h.app.relayout();
+        h.frame();
+        let from = h.out_pin(cam.0, 0); // cam "frame"
+        let to = h.in_pin(thr.0, 0); // threshold "image"
+        let mid = from + (to - from) * 0.5; // mid-span, clear of both pins
+        h.click(mid, Secondary);
+        assert!(
+            h.app.wire_menu.is_some(),
+            "right-clicking the wire opened the link menu (not the add menu)"
+        );
+        assert!(
+            h.app.add_menu_at.is_none(),
+            "the add menu did not open over the wire"
+        );
+    }
+
+    #[test]
+    fn right_click_empty_space_opens_add_menu_not_link_menu() {
+        let mut h = Harness::new(SceneKind::Diagnostics);
+        h.click(h.empty_point(), Secondary);
+        assert!(h.app.add_menu_at.is_some(), "empty right-click opens Add");
+        assert!(h.app.wire_menu.is_none(), "no wire under the cursor");
+    }
+
+    #[test]
     fn right_click_input_pin_disconnects() {
         let mut h = Harness::new(SceneKind::Diagnostics);
         let (cam, thr) = (NodeId(0), NodeId(1));

@@ -1215,4 +1215,50 @@ mod splice_tests {
             "splice removed"
         );
     }
+
+    /// The wire link-menu's "Insert Reroute": adds a reroute on the wire, rewires through it, and
+    /// undoes in ONE step.
+    #[test]
+    fn insert_reroute_on_edge_splices_and_undoes() {
+        let mut app = OctansApp::from_scene(SceneKind::Diagnostics);
+        let cam = NodeId(0);
+        let thr = NodeId(1);
+        assert!(app.graph.has_edge(cam, "frame", thr, "image"));
+        let before = app.graph.node_count();
+        app.insert_reroute_on_edge(cam, "frame", thr, "image", eframe::egui::pos2(100.0, 100.0));
+        assert!(
+            !app.graph.has_edge(cam, "frame", thr, "image"),
+            "direct wire replaced by the reroute"
+        );
+        let reroute = (before..app.graph.node_count())
+            .find(|&i| app.graph.node(NodeId(i)).unwrap().node_type() == "octans.core.reroute")
+            .map(NodeId);
+        let reroute = reroute.expect("a reroute node was added");
+        assert!(app.graph.edges().any(|e| e.from == cam && e.to == reroute));
+        assert!(app.graph.edges().any(|e| e.from == reroute && e.to == thr));
+        // one undo reverses BOTH the add and the splice
+        app.undo();
+        assert!(
+            app.graph.has_edge(cam, "frame", thr, "image"),
+            "one undo restored the original wire"
+        );
+        assert_eq!(
+            app.graph.node(reroute).unwrap().node_type(),
+            octans_core::TOMBSTONE_TYPE,
+            "the inserted reroute was removed too"
+        );
+    }
+
+    /// The link-menu's "Delete Link" drops just that wire, undoably.
+    #[test]
+    fn wire_menu_delete_link_removes_the_wire() {
+        let mut app = OctansApp::from_scene(SceneKind::Diagnostics);
+        let cam = NodeId(0);
+        let thr = NodeId(1);
+        assert!(app.graph.has_edge(cam, "frame", thr, "image"));
+        app.disconnect_edit(thr, "image");
+        assert!(!app.graph.has_edge(cam, "frame", thr, "image"), "link deleted");
+        app.undo();
+        assert!(app.graph.has_edge(cam, "frame", thr, "image"), "undo restored it");
+    }
 }

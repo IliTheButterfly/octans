@@ -321,6 +321,9 @@ pub struct OctansApp {
     /// The Shift+A / right-click add-menu: `(screen pos, world pos)` where it opened.
     pub(crate) add_menu_at: Option<(egui::Pos2, egui::Pos2)>,
     pub(crate) add_menu_filter: String,
+    /// Right-click on a wire opens a small context menu: `(screen pos, world pos, from, from_port,
+    /// to, to_port)`. Blender's link menu (Insert Reroute / Delete Link).
+    pub(crate) wire_menu: Option<(egui::Pos2, egui::Pos2, usize, String, usize, String)>,
     /// Draft name/type for the "add port" row of the Group I/O editor.
     pub(crate) new_port_name: String,
     pub(crate) new_port_type: String,
@@ -533,6 +536,7 @@ impl OctansApp {
             iface_selected: false,
             add_menu_at: None,
             add_menu_filter: String::new(),
+            wire_menu: None,
             new_port_name: String::new(),
             new_port_type: "octans.f64".to_string(),
             loop_count: 3,
@@ -1629,6 +1633,7 @@ impl eframe::App for OctansApp {
         self.palette_window(ctx);
         self.viewport_window(ctx);
         self.add_menu_window(ctx);
+        self.wire_menu_window(ctx);
         self.help_window(ctx);
         self.find_window(ctx);
         // Enter a composite (Tab / ⛶ / double-click) — deferred so it runs outside the panels.

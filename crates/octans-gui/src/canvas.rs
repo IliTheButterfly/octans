@@ -311,11 +311,14 @@ impl OctansApp {
             }
         }
 
-        // Shift+A (Blender's add menu) over the canvas, or right-click empty space: open the
-        // searchable add-menu at the cursor; the node lands where you clicked.
+        // Shift+A (Blender's add menu) over the canvas always opens the add-menu at the cursor.
+        // A plain right-click is resolved LATER (once pin positions exist): on a wire it opens the
+        // link menu, in empty space the add-menu. (Ctrl+RMB is the knife, Alt+RMB lazy-connect.)
         let shift_a = ui.input(|i| i.modifiers.shift && i.key_pressed(egui::Key::A));
-        // (Ctrl+RMB is the knife, Alt+RMB is lazy-connect — neither opens the add menu.)
-        if (resp.secondary_clicked() && !ctrl && !alt) || (resp.hovered() && shift_a) {
+        let secondary_click_at = (resp.secondary_clicked() && !ctrl && !alt)
+            .then(|| resp.hover_pos().or_else(|| ui.input(|i| i.pointer.hover_pos())))
+            .flatten();
+        if shift_a && resp.hovered() {
             if let Some(ptr) = resp
                 .hover_pos()
                 .or_else(|| ui.input(|i| i.pointer.hover_pos()))
@@ -337,6 +340,8 @@ impl OctansApp {
             if self.box_arm || self.knife_arm {
                 self.box_arm = false;
                 self.knife_arm = false;
+            } else if self.wire_menu.is_some() {
+                self.wire_menu = None;
             } else if self.add_menu_at.is_some() {
                 self.add_menu_at = None;
                 self.pending_wire = None; // don't leak a link-drag into the next add
@@ -456,6 +461,23 @@ impl OctansApp {
                     (vn.id.0, VIRTUAL_PORT.to_string()),
                     cam.to_screen(pos2(r.left(), wy), origin),
                 );
+            }
+        }
+
+        // Resolve a plain right-click now that pin positions exist: on a wire → the link context
+        // menu; otherwise → the add-menu (Blender opens Add in empty space, a link menu on a noodle).
+        if let Some(ptr) = secondary_click_at {
+            let world = ((ptr - origin - self.camera.pan) / self.camera.zoom).to_pos2();
+            self.last_cursor_world = world;
+            match self.wire_at(ptr, &out_pin, &in_pin, zoom) {
+                Some((f, fp, t, tp)) => {
+                    self.wire_menu = Some((ptr, world, f, fp, t, tp));
+                    self.add_menu_at = None;
+                }
+                None => {
+                    self.add_menu_at = Some((ptr, world));
+                    self.add_menu_filter.clear();
+                }
             }
         }
 
@@ -2149,6 +2171,58 @@ impl OctansApp {
         self.splice_node_into_edge(id, NodeId(f), &fp, NodeId(t), &tp)
     }
 
+    /// The wire nearest a screen point, if within a small pixel threshold — hit-tests against the
+    /// drawn cubic bezier (not the straight chord), so a right-click lands on the curve you see.
+    pub(crate) fn wire_at(
+        &self,
+        p: Pos2,
+        out_pin: &HashMap<(usize, String), Pos2>,
+        in_pin: &HashMap<(usize, String), Pos2>,
+        zoom: f32,
+    ) -> Option<(usize, String, usize, String)> {
+        let mut best: Option<(f32, usize, String, usize, String)> = None;
+        for e in &self.view.edges {
+            let (Some(&a), Some(&b)) = (
+                out_pin.get(&(e.from.0, e.from_port.clone())),
+                in_pin.get(&(e.to.0, e.to_port.clone())),
+            ) else {
+                continue;
+            };
+            let pts = sample_cubic(edge_control_points(a, b, zoom), 24);
+            let d = pts
+                .windows(2)
+                .map(|w| point_seg_dist(p, w[0], w[1]))
+                .fold(f32::INFINITY, f32::min);
+            if d < 8.0 * zoom.max(0.6) && best.as_ref().is_none_or(|(bd, ..)| d < *bd) {
+                best = Some((d, e.from.0, e.from_port.clone(), e.to.0, e.to_port.clone()));
+            }
+        }
+        best.map(|(_, f, fp, t, tp)| (f, fp, t, tp))
+    }
+
+    /// Insert a reroute node on an existing wire (Blender's right-click-link ▸ Insert Reroute):
+    /// add the node at `world`, splice it in, all as ONE undo step.
+    pub(crate) fn insert_reroute_on_edge(
+        &mut self,
+        from: NodeId,
+        fp: &str,
+        to: NodeId,
+        tp: &str,
+        world: Pos2,
+    ) {
+        let cfg = self
+            .port_type(from, fp, false)
+            .map(|t| serde_json::json!({ "elem": t.id }))
+            .unwrap_or_else(|| serde_json::json!({}));
+        self.batched(|app| {
+            if let Some(id) = app.add_node_with_config("octans.core.reroute", cfg) {
+                app.manual_pos.insert(id.0, world);
+                app.splice_node_into_edge(id, from, fp, to, tp);
+            }
+        });
+        self.rebuild_after_edit();
+    }
+
     /// Graph surgery for splice: replace the wire `from→to` with `from→id` and `id→to`, using
     /// `id`'s first type-compatible ports. Records one Compound. Testable without the canvas.
     pub(crate) fn splice_node_into_edge(
@@ -2290,6 +2364,42 @@ impl OctansApp {
                     }
                 }
             }
+        }
+    }
+
+    /// The right-click-on-a-wire context menu (Blender's link menu): Insert Reroute / Delete Link.
+    pub(crate) fn wire_menu_window(&mut self, ctx: &egui::Context) {
+        let Some((screen, world, f, fp, t, tp)) = self.wire_menu.clone() else {
+            return;
+        };
+        let mut open = true;
+        let mut action: Option<&str> = None;
+        egui::Window::new("link")
+            .open(&mut open)
+            .fixed_pos(screen)
+            .collapsible(false)
+            .resizable(false)
+            .title_bar(false)
+            .show(ctx, |ui| {
+                ui.set_max_width(160.0);
+                if ui.button("＋ insert reroute").clicked() {
+                    action = Some("reroute");
+                }
+                if ui.button("✂ delete link").clicked() {
+                    action = Some("delete");
+                }
+            });
+        match action {
+            Some("reroute") => {
+                self.insert_reroute_on_edge(NodeId(f), &fp, NodeId(t), &tp, world);
+                self.wire_menu = None;
+            }
+            Some("delete") => {
+                self.disconnect_edit(NodeId(t), &tp);
+                self.wire_menu = None;
+            }
+            _ if !open => self.wire_menu = None,
+            _ => {}
         }
     }
 
