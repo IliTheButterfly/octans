@@ -892,6 +892,56 @@ mod tests {
         );
     }
 
+    #[test]
+    fn loop_add_port_keeps_in_and_out_matched() {
+        let mut h = Harness::new(SceneKind::Blank);
+        h.app.add_blank_zone("loop");
+        let cid = *h.app.composite_branches.keys().next().unwrap();
+        h.app.enter_composite(cid);
+        let gi = h
+            .app
+            .graph
+            .nodes()
+            .find(|(_, n)| n.node_type() == octans_core::GROUP_INPUT_TYPE)
+            .map(|(id, _)| id)
+            .unwrap();
+        h.app.add_group_port(gi.0, "acc", "octans.f64");
+        h.app.pop_level();
+        let node = h.app.graph.node(NodeId(cid)).unwrap();
+        // loop inputs = count + N loop-through; outputs = N loop-through. Adding one input must
+        // add the matching output (else Loop::from_body's count assert reverts the whole thing).
+        let ins = node.inputs().len();
+        let outs = node.outputs().len();
+        assert_eq!(ins, outs + 1, "loop keeps count + matched in/out (in={ins}, out={outs})");
+        assert!(
+            node.outputs().iter().any(|p| p.name == "acc"),
+            "the added port appears on BOTH sides"
+        );
+    }
+
+    /// Nested composites can't round-trip through a plain BodySpec yet, so placing one inside a
+    /// body is REFUSED (rather than silently lost on exit). Documents the guard; flip to "survives"
+    /// when nested composites become representable.
+    #[test]
+    fn nested_group_is_refused_not_lost() {
+        let mut h = Harness::new(SceneKind::Blank);
+        h.app.add_blank_zone("group");
+        let outer = *h.app.composite_branches.keys().next().unwrap();
+        h.app.enter_composite(outer);
+        let before = live_nodes(&h);
+        h.app.add_blank_zone("group"); // attempt to nest
+        assert_eq!(live_nodes(&h), before, "nesting was refused (no node added)");
+        assert!(
+            h.app.edit_error.as_deref().is_some_and(|e| e.contains("nested")),
+            "a clear warning was shown: {:?}",
+            h.app.edit_error
+        );
+        // and exiting doesn't lose the (unchanged) body
+        h.app.pop_level();
+        h.app.enter_composite(outer);
+        assert_eq!(live_nodes(&h), before, "body intact after exit + re-entry");
+    }
+
     /// A Cut event (Ctrl+X) dissolves the selection, reconnecting its through-wire.
     #[test]
     fn cut_event_dissolves() {

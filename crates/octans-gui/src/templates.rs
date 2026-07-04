@@ -559,6 +559,16 @@ impl OctansApp {
     /// for switches, one for loops/maps/groups. You then double-click/Tab in and add nodes
     /// directly; no template to create or pick. This is how containers exist on the fly.
     pub fn add_blank_zone(&mut self, kind: &str) {
+        // A body is stored as a plain BodySpec (nodes + edges); a nested composite there would
+        // serialize a null config and be dropped on the next rebuild — silent data loss. Refuse
+        // it until nested composites are representable, rather than let work vanish on exit.
+        if !self.edit_stack.is_empty() {
+            self.edit_error = Some(
+                "nested groups/loops aren't supported yet — build this composite at the top level"
+                    .into(),
+            );
+            return;
+        }
         match kind {
             // Switches: each case is its OWN body so editing one never touches the others.
             "branch_switch" => {
