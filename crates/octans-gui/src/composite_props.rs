@@ -715,8 +715,13 @@ impl OctansApp {
         else {
             return;
         };
-        ui.strong("z⁻¹ feedback");
-        ui.small("the reader emits what the writer received last tick");
+        let cur_depth = self.graph.feedback_depth(sel).unwrap_or(1);
+        ui.strong("z⁻ⁿ feedback");
+        ui.small(if cur_depth == 1 {
+            "the reader emits what the writer received last tick".to_string()
+        } else {
+            format!("the reader emits what the writer received {cur_depth} ticks ago")
+        });
         let elem_before = ty.id.to_string();
         let initial_json = self
             .graph
@@ -751,31 +756,48 @@ impl OctansApp {
         } else {
             ui.weak("initial value not editable (type has no serializer)");
         }
+        // z⁻ⁿ delay depth: how many ticks back the reader looks.
+        let mut depth = cur_depth as u64;
+        let mut new_depth: Option<usize> = None;
+        ui.horizontal(|ui| {
+            ui.label("delay (n)");
+            if ui
+                .add(egui::DragValue::new(&mut depth).range(1..=64))
+                .on_hover_text("z⁻ⁿ: the reader yields the value written n ticks ago")
+                .changed()
+                && depth as usize != cur_depth
+            {
+                new_depth = Some(depth as usize);
+            }
+        });
 
-        if new_elem.is_some() || new_initial.is_some() {
+        if new_elem.is_some() || new_initial.is_some() || new_depth.is_some() {
             let elem_after = new_elem.unwrap_or_else(|| elem_before.clone());
             let initial_after = match (&new_initial, &initial_json) {
                 (Some(j), _) => Some(j.clone()),
                 (None, Some(j)) if elem_after == elem_before => Some(j.clone()),
                 _ => None,
             };
-            self.apply_feedback_edit(reader, writer, &elem_after, initial_after);
+            let depth_after = new_depth.unwrap_or(cur_depth);
+            self.apply_feedback_edit_n(reader, writer, &elem_after, initial_after, depth_after);
         }
         ui.separator();
     }
 
     /// Swap a feedback pair's element type / initial value in place (same node slots), pruning
-    /// edges the new type invalidates. Undoable.
-    pub(crate) fn apply_feedback_edit(
+    /// edges the new type invalidates, and setting the z⁻ⁿ delay depth. Undoable.
+    pub(crate) fn apply_feedback_edit_n(
         &mut self,
         reader: NodeId,
         writer: NodeId,
         elem_after: &str,
         initial_after_json: Option<serde_json::Value>,
+        depth_after: usize,
     ) {
         let Some((_, _, ty, initial)) = self.graph.feedback_details(reader) else {
             return;
         };
+        let depth_before = self.graph.feedback_depth(reader).unwrap_or(1);
         let (elem_before, initial_before) = (ty.id.to_string(), initial.clone());
         let initial_before_json = self
             .graph
@@ -791,7 +813,7 @@ impl OctansApp {
             ));
             return;
         };
-        let dropped = self.swap_feedback(reader, writer, elem_static, initial_val);
+        let dropped = self.swap_feedback(reader, writer, elem_static, initial_val, depth_after);
         let after_json = initial_after_json.unwrap_or(serde_json::Value::Null);
         self.push_edit(EditAction::FeedbackEdit {
             reader: reader.0,
@@ -800,6 +822,8 @@ impl OctansApp {
             elem_after: elem_after.to_string(),
             initial_before: initial_before_json.unwrap_or(serde_json::Value::Null),
             initial_after: after_json,
+            depth_before,
+            depth_after,
             dropped_edges: dropped,
         });
         self.edit_error = None;
@@ -836,6 +860,7 @@ impl OctansApp {
         writer: NodeId,
         elem: &'static str,
         initial: Value,
+        depth: usize,
     ) -> Vec<EdgeRec> {
         let edges: Vec<EdgeRec> = self
             .graph
@@ -852,7 +877,7 @@ impl OctansApp {
             .collect();
         self.graph.remove_feedback(reader);
         self.graph
-            .restore_feedback(reader, writer, TypeSpec::scalar(elem), initial);
+            .restore_feedback(reader, writer, TypeSpec::scalar(elem), initial, depth);
         let mut dropped = Vec::new();
         for (f, fp, t, tp) in edges {
             if self.graph.connect(NodeId(f), &fp, NodeId(t), &tp).is_err() {
@@ -984,6 +1009,22 @@ mod ux_tests {
         assert_eq!(out_f64(&t, fib, "s"), Some(-1.0));
     }
 
+    /// The feedback delay depth (z⁻ⁿ) is editable and undoable.
+    #[test]
+    fn feedback_depth_edit_and_undo() {
+        let mut app = OctansApp::from_scene(SceneKind::Blank);
+        app.palette_elem = "octans.f64".into();
+        app.add_feedback_ui();
+        let (reader, writer, _) = app.graph.feedbacks().next().expect("a feedback pair");
+        assert_eq!(app.graph.feedback_depth(reader), Some(1), "starts z⁻¹");
+        app.apply_feedback_edit_n(reader, writer, "octans.f64", None, 3);
+        assert_eq!(app.graph.feedback_depth(reader), Some(3), "delay set to 3");
+        app.undo();
+        assert_eq!(app.graph.feedback_depth(reader), Some(1), "undo restores z⁻¹");
+        app.redo();
+        assert_eq!(app.graph.feedback_depth(reader), Some(3), "redo re-applies");
+    }
+
     /// ♻ zone sync is now one undoable step.
     #[test]
     fn zone_sync_is_undoable() {
@@ -1009,7 +1050,7 @@ mod ux_tests {
     fn feedback_initial_edit_applies_in_place_and_undoes() {
         let mut app = OctansApp::from_scene(SceneKind::Loops);
         let (reader, writer, _) = app.graph.feedbacks().next().unwrap();
-        app.apply_feedback_edit(reader, writer, "octans.f64", Some(serde_json::json!(10.0)));
+        app.apply_feedback_edit_n(reader, writer, "octans.f64", Some(serde_json::json!(10.0)), 1);
         assert!(app.edit_error.is_none(), "{:?}", app.edit_error);
 
         let t = app.engine.as_mut().unwrap().run_tick(&app.graph);

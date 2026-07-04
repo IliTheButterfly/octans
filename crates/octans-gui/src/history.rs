@@ -100,6 +100,8 @@ pub enum EditAction {
         elem_after: String,
         initial_before: Value,
         initial_after: Value,
+        depth_before: usize,
+        depth_after: usize,
         dropped_edges: Vec<EdgeRec>,
     },
     /// A template's body changed (a node inside a composite container was edited, or a zone was
@@ -403,8 +405,10 @@ impl OctansApp {
                         .deserializer(elem_static)
                         .and_then(|de| de(initial))
                     {
+                        // Feedback created via the palette is z⁻¹; z⁻ⁿ depth changes go through
+                        // FeedbackEdit, not this add/remove action.
                         self.graph
-                            .restore_feedback(NodeId(*reader), NodeId(*writer), ty, v);
+                            .restore_feedback(NodeId(*reader), NodeId(*writer), ty, v, 1);
                     }
                 } else {
                     self.graph.remove_feedback(NodeId(*reader));
@@ -431,16 +435,19 @@ impl OctansApp {
                 elem_after,
                 initial_before,
                 initial_after,
+                depth_before,
+                depth_after,
                 dropped_edges,
             } => {
-                let (elem, initial_json) = if forward {
-                    (elem_after, initial_after)
+                let (elem, initial_json, depth) = if forward {
+                    (elem_after, initial_after, *depth_after)
                 } else {
-                    (elem_before, initial_before)
+                    (elem_before, initial_before, *depth_before)
                 };
                 let init = (!initial_json.is_null()).then_some(initial_json.clone());
                 if let Some((elem_static, val)) = self.feedback_value(elem, init.as_ref()) {
-                    let _ = self.swap_feedback(NodeId(*reader), NodeId(*writer), elem_static, val);
+                    let _ =
+                        self.swap_feedback(NodeId(*reader), NodeId(*writer), elem_static, val, depth);
                     if !forward {
                         for (f, fp, t, tp) in dropped_edges {
                             let _ = self.graph.connect(NodeId(*f), fp, NodeId(*t), tp);

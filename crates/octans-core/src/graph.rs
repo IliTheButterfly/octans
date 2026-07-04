@@ -314,11 +314,12 @@ impl Graph {
         writer: NodeId,
         elem: TypeSpec,
         initial: Value,
+        depth: usize,
     ) {
         if reader.0 >= self.nodes.len() || writer.0 >= self.nodes.len() {
             return;
         }
-        let portal = Portal::new(elem.clone(), initial.clone());
+        let portal = Portal::with_depth(elem.clone(), initial.clone(), depth);
         self.portals.push(portal.clone());
         self.replace_node(reader, Box::new(portal.reader("value")));
         self.replace_node(writer, Box::new(portal.writer("value")));
@@ -343,6 +344,14 @@ impl Graph {
         self.remove_node(NodeId(rec.reader));
         self.remove_node(NodeId(rec.writer));
         Some((NodeId(rec.reader), NodeId(rec.writer)))
+    }
+
+    /// The z⁻ⁿ delay depth of the feedback pair containing `node`, if any.
+    pub fn feedback_depth(&self, node: NodeId) -> Option<usize> {
+        self.feedback_recs
+            .iter()
+            .find(|r| r.reader == node.0 || r.writer == node.0)
+            .map(|r| r.portal.depth())
     }
 
     /// The feedback pair containing `node` (either end), if any.
