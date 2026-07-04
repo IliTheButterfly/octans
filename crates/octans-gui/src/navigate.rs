@@ -366,6 +366,75 @@ impl OctansApp {
         }
     }
 
+    /// If we're editing inside a LOOP body, the OTHER Group I/O node. A loop's inputs and outputs
+    /// must stay in lockstep — each output feeds back into its paired input, so their port sets
+    /// (names + types) must match, or `Loop::from_body` panics and the rebuild silently reverts
+    /// (the "loop IO always stays float" bug). `None` for groups/switches (independent interfaces).
+    fn loop_io_sibling(&self, node_id: usize) -> Option<usize> {
+        use octans_core::{GROUP_INPUT_TYPE, GROUP_OUTPUT_TYPE};
+        let lvl = self.edit_stack.last()?;
+        if lvl.composite_branches.get(&lvl.composite_id)?.kind != "loop" {
+            return None;
+        }
+        let want = match self.graph.node(NodeId(node_id))?.node_type() {
+            GROUP_INPUT_TYPE => GROUP_OUTPUT_TYPE,
+            GROUP_OUTPUT_TYPE => GROUP_INPUT_TYPE,
+            _ => return None,
+        };
+        self.graph
+            .nodes()
+            .find(|(_, n)| n.node_type() == want)
+            .map(|(id, _)| id.0)
+    }
+
+    /// Keep a loop's sibling Group I/O in lockstep with `node_id`'s ports (names + types),
+    /// dropping the sibling's now-invalid exposed-side wires (a port that was removed or retyped).
+    fn mirror_loop_io(&mut self, node_id: usize) {
+        use octans_core::GROUP_INPUT_TYPE;
+        let Some(sib) = self.loop_io_sibling(node_id) else {
+            return;
+        };
+        let want = self.group_io_ports(node_id);
+        let have = self.group_io_ports(sib);
+        if want == have {
+            return;
+        }
+        // Sibling ports whose type changed or that vanished → their wires are invalid.
+        let invalid: Vec<String> = have
+            .iter()
+            .filter(|(n, t)| {
+                want.iter()
+                    .find(|(wn, _)| wn == n)
+                    .map(|(_, wt)| wt != t)
+                    .unwrap_or(true)
+            })
+            .map(|(n, _)| n.clone())
+            .collect();
+        let sib_is_in =
+            self.graph.node(NodeId(sib)).map(|n| n.node_type()) == Some(GROUP_INPUT_TYPE);
+        self.set_group_io_ports(sib, &want);
+        for name in invalid {
+            let victims: Vec<(usize, String, usize, String)> = if sib_is_in {
+                self.graph
+                    .edges()
+                    .filter(|e| e.from.0 == sib && e.from_port == name)
+                    .map(|e| (e.from.0, e.from_port.to_string(), e.to.0, e.to_port.to_string()))
+                    .collect()
+            } else {
+                self.graph
+                    .edges()
+                    .filter(|e| e.to.0 == sib && e.to_port == name)
+                    .map(|e| (e.from.0, e.from_port.to_string(), e.to.0, e.to_port.to_string()))
+                    .collect()
+            };
+            for (f, fp, t, tp) in victims {
+                self.graph.remove_edge(NodeId(f), &fp, NodeId(t), &tp);
+            }
+        }
+        let _ = self.graph.prune_orphan_edges(NodeId(sib));
+        self.recompile();
+    }
+
     /// Add a port to a Group I/O node (a new zone input/output). No-op on empty / duplicate name.
     pub(crate) fn add_group_port(&mut self, node_id: usize, name: &str, type_id: &str) {
         let name = name.trim();
@@ -375,6 +444,7 @@ impl OctansApp {
         }
         ports.push((name.to_string(), type_id.to_string()));
         self.set_group_io_ports(node_id, &ports);
+        self.mirror_loop_io(node_id);
     }
 
     /// Remove a port from a Group I/O node, pruning any wires that referenced it.
@@ -383,6 +453,7 @@ impl OctansApp {
         ports.retain(|(n, _)| n != name);
         self.set_group_io_ports(node_id, &ports);
         let _ = self.graph.prune_orphan_edges(NodeId(node_id));
+        self.mirror_loop_io(node_id);
         self.recompile();
     }
 
@@ -444,6 +515,7 @@ impl OctansApp {
                 .renames
                 .push((is_in, old.to_string(), new.to_string()));
         }
+        self.mirror_loop_io(node_id);
         self.recompile();
     }
 
@@ -481,6 +553,7 @@ impl OctansApp {
         for (f, fp, t, tp) in victims {
             self.graph.remove_edge(NodeId(f), &fp, NodeId(t), &tp);
         }
+        self.mirror_loop_io(node_id);
         self.recompile();
     }
 

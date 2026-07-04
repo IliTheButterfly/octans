@@ -854,6 +854,44 @@ mod tests {
         );
     }
 
+    #[test]
+    fn loop_io_retype_propagates_to_the_loop_node() {
+        let mut h = Harness::new(SceneKind::Blank);
+        h.app.add_blank_zone("loop");
+        let cid = *h.app.composite_branches.keys().next().unwrap();
+        h.app.enter_composite(cid);
+        let gi = h
+            .app
+            .graph
+            .nodes()
+            .find(|(_, n)| n.node_type() == octans_core::GROUP_INPUT_TYPE)
+            .map(|(id, _)| id)
+            .unwrap();
+        let port = h.app.graph.node(gi).unwrap().outputs()[0].name.to_string();
+        h.app.retype_group_port(gi.0, &port, "octans.i64");
+        h.app.pop_level();
+        let has_i64 = h
+            .app
+            .graph
+            .node(NodeId(cid))
+            .unwrap()
+            .inputs()
+            .iter()
+            .any(|p| p.ty.id == "octans.i64");
+        assert!(
+            has_i64,
+            "retyping a loop's IO port changes the loop node's port type; ports: {:?}",
+            h.app
+                .graph
+                .node(NodeId(cid))
+                .unwrap()
+                .inputs()
+                .iter()
+                .map(|p| (p.name, p.ty.id))
+                .collect::<Vec<_>>()
+        );
+    }
+
     /// A Cut event (Ctrl+X) dissolves the selection, reconnecting its through-wire.
     #[test]
     fn cut_event_dissolves() {
