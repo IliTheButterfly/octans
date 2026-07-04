@@ -2229,7 +2229,9 @@ impl OctansApp {
             Some(crate::PendingWire::ToInput(_, _, ty)) => Some((ty.clone(), false)),
             None => None,
         };
-        let mut chosen: Option<&'static str> = None;
+        // The pick: (type_id, optional (enum field, option)) — the option preset adds e.g. a Math
+        // node already in `sin` mode (Blender's search behavior).
+        let mut chosen: Option<(&'static str, Option<(&'static str, String)>)> = None;
         let mut open = true;
         let title = if filter_ty.is_some() {
             "add + connect"
@@ -2241,7 +2243,7 @@ impl OctansApp {
             .fixed_pos(screen)
             .collapsible(false)
             .resizable(false)
-            .default_width(240.0)
+            .default_width(260.0)
             .show(ctx, |ui| {
                 let compatible = |c: &octans_core::NodeClass| -> bool {
                     match &filter_ty {
@@ -2253,44 +2255,82 @@ impl OctansApp {
                 search.request_focus();
                 let filter = self.add_menu_filter.to_lowercase();
                 if filter.is_empty() && filter_ty.is_none() {
-                    // Blender-style: one submenu per category.
+                    // Blender-style nested menu: category ▸ node ▸ (operation). Nodes with an enum
+                    // param get a submenu of their operations plus a plain "(default)" entry.
                     for (category, classes) in self.catalog.by_category() {
                         ui.menu_button(category, |ui| {
                             for c in classes {
-                                if ui.button(&c.display_name).clicked() {
-                                    chosen = Some(c.type_id);
+                                if let Some((field, options)) = c.enums.first() {
+                                    let field = *field;
+                                    ui.menu_button(&c.display_name, |ui| {
+                                        if ui.button("＋ default").clicked() {
+                                            chosen = Some((c.type_id, None));
+                                            ui.close_menu();
+                                        }
+                                        ui.separator();
+                                        add_op_entries(ui, options, |op| {
+                                            chosen = Some((c.type_id, Some((field, op))));
+                                        });
+                                    });
+                                } else if ui.button(&c.display_name).clicked() {
+                                    chosen = Some((c.type_id, None));
                                     ui.close_menu();
                                 }
                             }
                         });
                     }
                 } else {
-                    // Searching or link-drag: flat filtered list.
+                    // Searching or link-drag: flat filtered list. A node matches by its own name,
+                    // OR (smart-add) by one of its operation options — "sin" → "math · Math (Sin)".
                     egui::ScrollArea::vertical()
-                        .max_height(300.0)
+                        .max_height(320.0)
                         .show(ui, |ui| {
                             for (category, classes) in self.catalog.by_category() {
                                 for c in classes {
                                     if !compatible(c) {
                                         continue;
                                     }
-                                    if !filter.is_empty()
-                                        && !c.display_name.contains(&filter)
-                                        && !c.type_id.contains(&filter)
-                                    {
-                                        continue;
+                                    let name_hit = filter.is_empty()
+                                        || c.display_name.contains(&filter)
+                                        || c.type_id.contains(&filter);
+                                    if name_hit {
+                                        let label = format!("{category} · {}", c.display_name);
+                                        if ui.selectable_label(false, label).clicked() {
+                                            chosen = Some((c.type_id, None));
+                                        }
                                     }
-                                    let label = format!("{category} · {}", c.display_name);
-                                    if ui.selectable_label(false, label).clicked() {
-                                        chosen = Some(c.type_id);
+                                    // operation-preset matches (only when actually searching)
+                                    if !filter.is_empty() {
+                                        if let Some((field, options)) = c.enums.first() {
+                                            let field = *field;
+                                            for &op in options {
+                                                if op.contains(&filter) {
+                                                    let label = format!(
+                                                        "{category} · {} ({})",
+                                                        c.display_name,
+                                                        crate::params::pretty_op(op)
+                                                    );
+                                                    if ui.selectable_label(false, label).clicked() {
+                                                        chosen = Some((
+                                                            c.type_id,
+                                                            Some((field, op.to_string())),
+                                                        ));
+                                                    }
+                                                }
+                                            }
+                                        }
                                     }
                                 }
                             }
                         });
                 }
             });
-        if let Some(type_id) = chosen {
-            if let Some(id) = self.add_node_from_catalog(type_id) {
+        if let Some((type_id, preset)) = chosen {
+            let added = match preset {
+                Some((field, op)) => self.add_node_preset(type_id, field, &op),
+                None => self.add_node_from_catalog(type_id),
+            };
+            if let Some(id) = added {
                 self.manual_pos.insert(id.0, world);
                 self.auto_connect_pending(id);
                 self.relayout();
@@ -2304,6 +2344,32 @@ impl OctansApp {
         if !open {
             self.add_menu_at = None;
             self.pending_wire = None;
+        }
+    }
+}
+
+/// Render a node's operation options inside its add-menu submenu — grouped into Blender categories
+/// (weak headers) for the big math families, else a flat list — calling `pick(op)` on click.
+fn add_op_entries(ui: &mut egui::Ui, options: &[&'static str], mut pick: impl FnMut(String)) {
+    match crate::params::categorized(options) {
+        Some(groups) => {
+            for (cat, ops) in groups {
+                ui.weak(cat);
+                for op in ops {
+                    if ui.button(crate::params::pretty_op(&op)).clicked() {
+                        pick(op);
+                        ui.close_menu();
+                    }
+                }
+            }
+        }
+        None => {
+            for &op in options {
+                if ui.button(crate::params::pretty_op(op)).clicked() {
+                    pick(op.to_string());
+                    ui.close_menu();
+                }
+            }
         }
     }
 }

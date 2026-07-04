@@ -147,7 +147,7 @@ fn op_category(op: &str) -> Option<&'static str> {
 /// Group enum options into Blender-style categories (in display order), or `None` when the option
 /// set isn't a known math family (few options, or any option we don't categorize) — those render
 /// as a plain single-column list.
-fn categorized(options: &[&str]) -> Option<Vec<(&'static str, Vec<String>)>> {
+pub(crate) fn categorized(options: &[&str]) -> Option<Vec<(&'static str, Vec<String>)>> {
     const ORDER: &[&str] = &[
         "Functions",
         "Comparison",

@@ -642,6 +642,18 @@ impl OctansApp {
         Some(id)
     }
 
+    /// Add a catalog node with ONE enum field preset (the smart-add "Math (sin)" path). Merges the
+    /// override onto the type's FULL default config (from the catalog sample) — never a partial
+    /// config, which would panic the serde factory on a missing sibling field.
+    pub fn add_node_preset(&mut self, type_id: &str, field: &str, option: &str) -> Option<NodeId> {
+        let mut config = self.catalog.make(type_id)?.to_json();
+        config.as_object_mut()?.insert(
+            field.to_string(),
+            Value::String(option.to_string()),
+        );
+        self.add_node_with_config(type_id, config)
+    }
+
     /// Disconnect every feeder of an input port, recording the edit (the canvas's right-click).
     pub fn disconnect_edit(&mut self, to: NodeId, to_port: &str) {
         let removed: Vec<(usize, String)> = self

@@ -550,6 +550,38 @@ mod tests {
         );
     }
 
+    /// Smart-add: the catalog exposes Math's `op` options, and add_node_preset builds a Math node
+    /// already in that mode (so searching "sin" adds a unary Math(sin)).
+    #[test]
+    fn smart_add_preset_builds_node_in_op_mode() {
+        let mut app = OctansApp::from_scene(SceneKind::Diagnostics);
+        let math = app.catalog.get("octans.math.math").expect("math in catalog");
+        assert!(
+            math.enums.iter().any(|(f, opts)| *f == "op" && opts.contains(&"sin")),
+            "catalog exposes Math's op enum"
+        );
+        let id = app.add_node_preset("octans.math.math", "op", "sin").unwrap();
+        assert_eq!(
+            app.graph
+                .node(id)
+                .unwrap()
+                .to_json()
+                .get("op")
+                .and_then(|v| v.as_str()),
+            Some("sin"),
+            "added in sin mode"
+        );
+        let ins: Vec<String> = app
+            .graph
+            .node(id)
+            .unwrap()
+            .inputs()
+            .iter()
+            .map(|p| p.name.to_string())
+            .collect();
+        assert_eq!(ins, vec!["a"], "sin is unary → only the `a` port");
+    }
+
     /// Changing a VectorMath op reshapes its input ports (dynamic arity, like scalar Math) and
     /// prunes any wire into a port the new op no longer has.
     #[test]

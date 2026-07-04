@@ -22,6 +22,9 @@ pub struct NodeClass {
     pub inputs: Vec<(String, TypeSpec, bool)>,
     /// Output ports: `(name, type)`.
     pub outputs: Vec<(String, TypeSpec)>,
+    /// Enum config params: `(field name, options)` — lets a palette offer preset variants (e.g.
+    /// searching "sin" → add a Math node with `op = sin`). Derived from the sample's param schema.
+    pub enums: Vec<(&'static str, Vec<&'static str>)>,
     factory: NodeFactory,
 }
 
@@ -60,12 +63,26 @@ impl Catalog {
             .into_iter()
             .map(|p| (p.name.to_string(), p.ty))
             .collect();
+        // Reuse the sample we already built to read its enum params (no extra instantiation).
+        let enums = sample
+            .param_schema()
+            .map(|s| {
+                s.fields
+                    .into_iter()
+                    .filter_map(|f| match f.kind {
+                        crate::params::ParamKind::Enum { options } => Some((f.name, options)),
+                        _ => None,
+                    })
+                    .collect()
+            })
+            .unwrap_or_default();
         self.classes.push(NodeClass {
             type_id: id,
             display_name,
             category,
             inputs,
             outputs,
+            enums,
             factory: Box::new(move || Box::new(make()) as Box<dyn Node>),
         });
     }
