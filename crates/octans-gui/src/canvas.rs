@@ -57,6 +57,30 @@ fn edge_state_color(from: NodeId, last: &Option<TickSnapshot>) -> Option<Color32
 }
 
 impl OctansApp {
+    /// While a wire drag is active, the color for a candidate pin: bright green when dropping here
+    /// would connect, dim grey when it wouldn't (Blender's live socket highlighting). `None` when
+    /// no drag is active or this pin is on the wrong side (a drag from an output only lights inputs).
+    fn pin_highlight(&self, node: NodeId, port: &str, is_input: bool) -> Option<Color32> {
+        let (sn, sp, src_is_output) = self.drag_src.as_ref()?;
+        // A drag from an OUTPUT seeks INPUTS; a drag from an INPUT seeks OUTPUTS.
+        if *src_is_output != is_input {
+            return None;
+        }
+        if *sn == node && sp == port {
+            return None; // never highlight the pin being dragged from
+        }
+        let ok = if *src_is_output {
+            self.graph.can_connect(*sn, sp, node, port).is_ok()
+        } else {
+            self.graph.can_connect(node, port, *sn, sp).is_ok()
+        };
+        Some(if ok {
+            Color32::from_rgb(120, 230, 130)
+        } else {
+            Color32::from_gray(72)
+        })
+    }
+
     /// Where a node's pin rows start (containers reserve a tab strip under the title).
     fn pins_top(&self, id: usize) -> f32 {
         if self.containers.contains_key(&id) {
@@ -179,12 +203,31 @@ impl OctansApp {
             self.tick_grab(ui, &resp, origin);
         }
 
+        let shift = ui.input(|i| i.modifiers.shift);
+        let ctrl = ui.input(|i| i.modifiers.command);
+        let rmb_down = ui.input(|i| i.pointer.secondary_down());
+        let lmb_down = ui.input(|i| i.pointer.primary_down());
+        // Knife: Ctrl+RMB drag, OR press K then left-drag (K arms a knife stroke, Blender-style).
+        // Accumulate the stroke here; it's drawn + resolved (cutting crossed wires) at frame end.
+        let knifing = (ctrl && rmb_down) || (self.knife_arm && lmb_down);
+        if knifing {
+            if let Some(p) = resp
+                .hover_pos()
+                .or_else(|| ui.input(|i| i.pointer.hover_pos()))
+            {
+                if self.cut_stroke.last() != Some(&p) {
+                    self.cut_stroke.push(p);
+                }
+            }
+        }
+        let resolve_cut = !self.cut_stroke.is_empty() && !knifing;
+
         // Background drag: Shift-drag EXTENDS the selection, a B-armed drag REPLACES it (rubber-band
         // box-select); a plain drag pans (Blender uses MMB to pan, but Octans kept LMB pan — Shift
         // or the B key frees box-select without stealing pan). Ctrl during a Shift-box REMOVES.
-        let shift = ui.input(|i| i.modifiers.shift);
-        let ctrl = ui.input(|i| i.modifiers.command);
-        if !grabbing && resp.drag_started() && (shift || self.box_arm) {
+        // A grab or an armed knife owns the drag instead.
+        let drag_free = !grabbing && !self.knife_arm;
+        if drag_free && resp.drag_started() && (shift || self.box_arm) {
             self.box_sel = resp.interact_pointer_pos();
             self.box_replace = self.box_arm && !shift; // B-armed plain drag replaces
             self.box_arm = false;
@@ -220,7 +263,7 @@ impl OctansApp {
                 self.box_sel = None;
                 self.box_replace = false;
             }
-        } else if !grabbing && resp.dragged() {
+        } else if drag_free && resp.dragged() {
             self.camera.pan += resp.drag_delta();
         }
         let box_rect = if let (Some(a), true) = (self.box_sel, resp.dragged()) {
@@ -229,20 +272,6 @@ impl OctansApp {
         } else {
             None
         };
-        // Knife: Ctrl + right-mouse drag accumulates a stroke that cuts every wire it crosses
-        // (resolved at the end of the frame, once pin positions are known).
-        let rmb_down = ui.input(|i| i.pointer.secondary_down());
-        if ctrl && rmb_down {
-            if let Some(p) = resp
-                .hover_pos()
-                .or_else(|| ui.input(|i| i.pointer.hover_pos()))
-            {
-                if self.cut_stroke.last() != Some(&p) {
-                    self.cut_stroke.push(p);
-                }
-            }
-        }
-        let resolve_cut = !self.cut_stroke.is_empty() && !rmb_down;
         // Zoom on scroll, centered on the cursor.
         let scroll = ui.input(|i| i.smooth_scroll_delta.y);
         if scroll != 0.0 {
@@ -277,8 +306,9 @@ impl OctansApp {
         // Esc: close the add-menu, clear the selection, or (if nothing to dismiss and we're
         // inside a group) climb out one level. (A grab consumes its own Esc in tick_grab.)
         if !grabbing && ui.input(|i| i.key_pressed(egui::Key::Escape)) {
-            if self.box_arm {
+            if self.box_arm || self.knife_arm {
                 self.box_arm = false;
+                self.knife_arm = false;
             } else if self.add_menu_at.is_some() {
                 self.add_menu_at = None;
                 self.pending_wire = None; // don't leak a link-drag into the next add
@@ -484,9 +514,8 @@ impl OctansApp {
                         edge_state_color(e.from, &self.last_tick).unwrap_or(ty_col),
                     )
                 };
-                let dx = ((p1.x - p0.x).abs() * 0.5).max(30.0 * zoom);
                 let bez = egui::epaint::CubicBezierShape::from_points_stroke(
-                    [p0, pos2(p0.x + dx, p0.y), pos2(p1.x - dx, p1.y), p1],
+                    edge_control_points(p0, p1, zoom),
                     false,
                     Color32::TRANSPARENT,
                     stroke,
@@ -1010,7 +1039,12 @@ impl OctansApp {
                 }
                 let wy = wr.top() + self.pins_top(vn.id.0) + (j as f32 + 0.5) * PIN_ROW;
                 let pin = cam.to_screen(pos2(wr.left(), wy), origin);
-                painter.circle_filled(pin, 3.5 * zoom, value_color(p.ty_id));
+                let hl = self.pin_highlight(vn.id, &p.name, true);
+                painter.circle_filled(
+                    pin,
+                    if hl.is_some() { 5.0 } else { 3.5 } * zoom,
+                    hl.unwrap_or_else(|| value_color(p.ty_id)),
+                );
                 let wired = self
                     .view
                     .edges
@@ -1093,7 +1127,12 @@ impl OctansApp {
                 }
                 let wy = wr.top() + self.pins_top(vn.id.0) + (j as f32 + 0.5) * PIN_ROW;
                 let pin = cam.to_screen(pos2(wr.right(), wy), origin);
-                painter.circle_filled(pin, 3.5 * zoom, value_color(p.ty_id));
+                let hl = self.pin_highlight(vn.id, &p.name, false);
+                painter.circle_filled(
+                    pin,
+                    if hl.is_some() { 5.0 } else { 3.5 } * zoom,
+                    hl.unwrap_or_else(|| value_color(p.ty_id)),
+                );
                 painter.text(
                     cam.to_screen(pos2(wr.right() - 10.0, wy), origin),
                     Align2::RIGHT_CENTER,
@@ -1482,7 +1521,7 @@ impl OctansApp {
         }
         // Apply a node drag: move it in world space and remember the manual position. The whole
         // drag is recorded as ONE undoable MoveNode (captured at start, pushed at stop).
-        if let Some(id) = drag_started.filter(|_| !grabbing) {
+        if let Some(id) = drag_started.filter(|_| drag_free) {
             // The move group: the whole multi-selection if the grabbed node is in it, else just
             // the grabbed node.
             let members: Vec<usize> = if self.sel_set.contains(&id.0) && self.sel_set.len() > 1 {
@@ -1496,7 +1535,7 @@ impl OctansApp {
                 .collect();
             self.drag_start = Some((id.0, before));
         }
-        if let Some((_, d)) = drag.filter(|_| !grabbing) {
+        if let Some((_, d)) = drag.filter(|_| drag_free) {
             let snap = ui.input(|i| i.modifiers.command); // Ctrl-drag snaps to grid (Blender)
             if let Some((_, members)) = self.drag_start.clone() {
                 for (m, _) in members {
@@ -1512,7 +1551,7 @@ impl OctansApp {
                 }
             }
         }
-        if let Some(id) = drag_stopped.filter(|_| !grabbing) {
+        if let Some(id) = drag_stopped.filter(|_| drag_free) {
             if let Some((sid, before)) = self.drag_start.take() {
                 if sid == id.0 {
                     // A lone node dropped ONTO a container absorbs into its body (Blender: drag a
@@ -1637,12 +1676,17 @@ impl OctansApp {
                 egui::Id::new(("outpin", nid, port)),
                 egui::Sense::drag(),
             );
+            if resp.drag_started() {
+                // Highlight compatible INPUT sockets while dragging from this output.
+                self.drag_src = Some((NodeId(*nid), port.clone(), true));
+            }
             if resp.dragged() {
                 if let Some(cur) = resp.interact_pointer_pos() {
                     rubber = Some((p, cur));
                 }
             }
             if resp.drag_stopped() {
+                self.drag_src = None;
                 if let Some(cur) = resp.interact_pointer_pos() {
                     // nearest input pin within reach
                     let mut best: Option<(usize, String, f32)> = None;
@@ -1683,7 +1727,13 @@ impl OctansApp {
                     .map(|e| (e.from, e.from_port.to_string()));
                 if let Some((s, sp)) = src {
                     self.disconnect_edit(NodeId(*nid), port);
+                    // Moving a grabbed link: its free end seeks an INPUT, so highlight compatible
+                    // inputs against the link's (output) source.
+                    self.drag_src = Some((s, sp.clone(), true));
                     self.wire_grab = Some((s, sp));
+                } else {
+                    // Empty input drag: seeking a SOURCE output, so highlight compatible outputs.
+                    self.drag_src = Some((NodeId(*nid), port.clone(), false));
                 }
             }
             if resp.dragged() {
@@ -1698,6 +1748,7 @@ impl OctansApp {
                 }
             }
             if resp.drag_stopped() {
+                self.drag_src = None;
                 if let Some(cur) = resp.interact_pointer_pos() {
                     // nearest INPUT pin within reach (where the link lands)
                     let mut best_in: Option<(usize, String, f32)> = None;
@@ -1769,16 +1820,18 @@ impl OctansApp {
             self.disconnect_edit(tnode, &tport);
         }
 
-        // Knife stroke: draw it, and on release sever every wire whose pin-to-pin segment it
-        // crosses (approximating beziers by the straight segment — same as Blender's cut).
+        // Knife stroke: draw it as a bright dashed slash (discoverable), and on release sever every
+        // wire whose DRAWN bezier it crosses (sampled — not the straight chord, so bowed wires cut
+        // where they visually cross).
         if self.cut_stroke.len() >= 2 {
             painter.add(egui::Shape::line(
                 self.cut_stroke.clone(),
-                Stroke::new(1.5, Color32::from_rgb(230, 90, 90)),
+                Stroke::new(2.5, Color32::from_rgb(240, 80, 80)),
             ));
         }
         if resolve_cut {
             let stroke = std::mem::take(&mut self.cut_stroke);
+            self.knife_arm = false;
             let mut cuts: Vec<(NodeId, String)> = Vec::new();
             for e in &self.view.edges {
                 let (Some(&a), Some(&b)) = (
@@ -1787,10 +1840,7 @@ impl OctansApp {
                 ) else {
                     continue;
                 };
-                let crossed = stroke
-                    .windows(2)
-                    .any(|w| segments_intersect(w[0], w[1], a, b));
-                if crossed {
+                if stroke_crosses_edge(&stroke, a, b, zoom) {
                     cuts.push((e.to, e.to_port.clone()));
                 }
             }
@@ -2172,6 +2222,40 @@ fn point_seg_dist(p: Pos2, a: Pos2, b: Pos2) -> f32 {
     (p - proj).length()
 }
 
+/// The control points of the wire bezier drawn between an output pin `p0` and input pin `p1` —
+/// the SINGLE source of truth for both drawing and hit-testing (so the knife cuts the curve the
+/// user actually sees, not the straight chord).
+pub(crate) fn edge_control_points(p0: Pos2, p1: Pos2, zoom: f32) -> [Pos2; 4] {
+    let dx = ((p1.x - p0.x).abs() * 0.5).max(30.0 * zoom);
+    [p0, pos2(p0.x + dx, p0.y), pos2(p1.x - dx, p1.y), p1]
+}
+
+/// Sample a cubic bezier into `n` straight segments (`n+1` points) for hit-testing.
+fn sample_cubic(c: [Pos2; 4], n: usize) -> Vec<Pos2> {
+    (0..=n)
+        .map(|i| {
+            let t = i as f32 / n as f32;
+            let u = 1.0 - t;
+            let w = [u * u * u, 3.0 * u * u * t, 3.0 * u * t * t, t * t * t];
+            pos2(
+                w[0] * c[0].x + w[1] * c[1].x + w[2] * c[2].x + w[3] * c[3].x,
+                w[0] * c[0].y + w[1] * c[1].y + w[2] * c[2].y + w[3] * c[3].y,
+            )
+        })
+        .collect()
+}
+
+/// Does the polyline `stroke` cross the wire bezier between `p0` and `p1`? Samples the same curve
+/// that's drawn and tests each cut segment against each bezier segment.
+fn stroke_crosses_edge(stroke: &[Pos2], p0: Pos2, p1: Pos2, zoom: f32) -> bool {
+    let curve = sample_cubic(edge_control_points(p0, p1, zoom), 14);
+    stroke.windows(2).any(|s| {
+        curve
+            .windows(2)
+            .any(|c| segments_intersect(s[0], s[1], c[0], c[1]))
+    })
+}
+
 /// Do segments p1p2 and p3p4 intersect? (orientation test — for the knife-cut crossing check.)
 fn segments_intersect(p1: Pos2, p2: Pos2, p3: Pos2, p4: Pos2) -> bool {
     let d = |a: Pos2, b: Pos2, c: Pos2| (b.x - a.x) * (c.y - a.y) - (b.y - a.y) * (c.x - a.x);
@@ -2233,4 +2317,23 @@ fn type_color(ty: &str) -> Color32 {
     }
     let hue = (h % 360) as f32 / 360.0;
     Color32::from(egui::ecolor::Hsva::new(hue, 0.55, 0.85, 1.0))
+}
+
+#[cfg(test)]
+mod cut_tests {
+    use super::*;
+
+    /// A vertical knife stroke drawn across the middle of a left→right wire cuts it; a stroke off
+    /// to the side (never crossing the drawn curve) does not.
+    #[test]
+    fn knife_crosses_the_drawn_bezier_not_the_chord() {
+        let p0 = pos2(0.0, 0.0);
+        let p1 = pos2(200.0, 40.0);
+        // vertical slash near the wire's midpoint (offset off the exact sample vertices)
+        let across = [pos2(90.0, -40.0), pos2(90.0, 80.0)];
+        assert!(stroke_crosses_edge(&across, p0, p1, 1.0), "slash cuts the wire");
+        // a stroke well below both endpoints never touches the curve
+        let miss = [pos2(0.0, 300.0), pos2(200.0, 300.0)];
+        assert!(!stroke_crosses_edge(&miss, p0, p1, 1.0), "far stroke misses");
+    }
 }

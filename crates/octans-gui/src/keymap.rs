@@ -52,6 +52,8 @@ pub enum KeyAction {
     Grab,
     /// Delete the selection but reconnect its through-wire (Blender's Ctrl+X dissolve).
     Dissolve,
+    /// Arm the knife: the next left-drag cuts crossed wires (Blender's K; also Ctrl+RMB).
+    Knife,
 }
 
 #[derive(Clone)]
@@ -208,6 +210,12 @@ pub fn default_keymap() -> Vec<Keybind> {
             Dissolve,
             "delete selected but reconnect its wire",
         ),
+        kb(
+            K,
+            (false, false, false),
+            Knife,
+            "knife: next drag cuts crossed wires (or Ctrl+RMB)",
+        ),
     ]
 }
 
@@ -317,6 +325,7 @@ impl OctansApp {
                 KeyAction::BoxSelect => self.box_arm = true,
                 KeyAction::Grab => self.begin_grab(),
                 KeyAction::Dissolve => self.dissolve_selection(),
+                KeyAction::Knife => self.knife_arm = true,
             }
         }
     }

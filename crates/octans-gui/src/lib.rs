@@ -386,6 +386,9 @@ pub struct OctansApp {
     /// Box-select armed by the B key: the next canvas drag rubber-band-selects (replace) instead
     /// of panning, even without Shift held. Cleared once consumed or on Esc.
     pub(crate) box_arm: bool,
+    /// Knife armed by the K key: the next left-drag lays a cut stroke (severing crossed wires)
+    /// instead of panning — an alternative to the Ctrl+RMB gesture. Cleared on cut or Esc.
+    pub(crate) knife_arm: bool,
     /// The in-flight box-select clears the selection first (B-armed replace) vs. extends it (Shift).
     pub(crate) box_replace: bool,
     /// Keyboard grab/move in progress (Blender's G): selection follows the cursor until a click
@@ -393,6 +396,10 @@ pub struct OctansApp {
     pub(crate) move_mode: Option<MoveMode>,
     /// Inline node rename in progress (F2): `(node id, draft text)`.
     pub(crate) rename_active: Option<(usize, String)>,
+    /// The source of an in-progress wire drag: `(node, port, is_output)`. Drives live
+    /// compatible-socket highlighting (Blender greys the sockets you can't drop on). Set when a
+    /// pin drag starts, cleared when it stops.
+    pub(crate) drag_src: Option<(NodeId, String, bool)>,
 }
 
 /// A moving node during a grab: `(id, its manual_pos before the grab, its start top-left)`.
@@ -538,9 +545,11 @@ impl OctansApp {
             show_find: false,
             edit_batch: None,
             box_arm: false,
+            knife_arm: false,
             box_replace: false,
             move_mode: None,
             rename_active: None,
+            drag_src: None,
         }
     }
 
