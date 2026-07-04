@@ -560,8 +560,9 @@ pub fn branches() -> Scene {
     }
 }
 
-/// 🔁 Loops & feedback demo: a Fibonacci repeat zone (TWO loop-through values), a LoopIndex
-/// accumulator (Σ 0..5 = 10), an inlined group instance drawn as a FRAME, and a z⁻¹ feedback
+/// 🔁 Loops & feedback demo: a Fibonacci repeat zone (TWO loop-through values), an accumulator
+/// driven by the implicit loop `index` (Σ 0..5 = 10), an inlined group instance drawn as a FRAME,
+/// and a z⁻¹ feedback
 /// counter — all logged each tick.
 pub fn loops() -> Scene {
     use octans_core::{BodySpec, GroupTemplate, Loop, TypeSpec, Value};
@@ -586,15 +587,14 @@ pub fn loops() -> Scene {
                      { "name": "t", "node": 0, "port": "value" } ],
     }))
     .unwrap();
-    // acc' = acc + iteration (LoopIndex inside the body).
+    // acc' = acc + iteration, using the IMPLICIT loop index: the body input named `index` is fed
+    // the iteration each pass (no separate LoopIndex node) — Blender's Repeat "Iteration" socket.
     let acc: BodySpec = serde_json::from_value(serde_json::json!({
-        "nodes": [
-            { "type": "octans.core.loop_index" },
-            { "type": "octans.math.math", "config": { "op": "add" } },
-        ],
-        "edges": [ { "from": 0, "from_port": "value", "to": 1, "to_port": "b" } ],
-        "inputs":  [ { "name": "acc", "node": 1, "port": "a" } ],
-        "outputs": [ { "name": "acc_out", "node": 1, "port": "value" } ],
+        "nodes": [ { "type": "octans.math.math", "config": { "op": "add" } } ],
+        "edges": [],
+        "inputs":  [ { "name": "acc", "node": 0, "port": "a" },
+                     { "name": "index", "node": 0, "port": "b" } ],
+        "outputs": [ { "name": "acc_out", "node": 0, "port": "value" } ],
     }))
     .unwrap();
     let fib_tpl = GroupTemplate::from_spec("fib", fib.clone(), facs.clone(), g.registry()).unwrap();
@@ -942,7 +942,7 @@ mod tests {
             .filter_map(|&l| tick_out_f64(&t1, l, "s"))
             .collect();
         assert_eq!(fib_s, vec![5.0]);
-        // LoopIndex accumulator: Σ 0..5 = 10
+        // implicit-index accumulator: Σ 0..5 = 10
         let acc: Vec<f64> = loops
             .iter()
             .filter_map(|&l| tick_out_f64(&t1, l, "acc_out"))
