@@ -56,6 +56,8 @@ pub enum KeyAction {
     Knife,
     /// Open the searchable add-node menu at the viewport centre (Blender's F3 operator search).
     Search,
+    /// Inline a selected group composite's body into the parent graph (Blender's Ctrl+Alt+G).
+    Ungroup,
 }
 
 #[derive(Clone)]
@@ -224,6 +226,12 @@ pub fn default_keymap() -> Vec<Keybind> {
             Search,
             "search & add a node (type to filter; picks land in view)",
         ),
+        kb(
+            G,
+            (true, false, true),
+            Ungroup,
+            "ungroup: inline the selected group's body into the graph",
+        ),
     ]
 }
 
@@ -369,6 +377,7 @@ impl OctansApp {
                     self.pending_wire = None;
                     self.last_cursor_world = center;
                 }
+                KeyAction::Ungroup => self.ungroup_selected(),
             }
         }
     }

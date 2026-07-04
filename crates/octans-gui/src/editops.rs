@@ -658,6 +658,38 @@ mod tests {
         );
     }
 
+    /// Ctrl+Alt+G ungroups a group composite: its body inlines into the graph, the composite is
+    /// removed, and one undo restores it.
+    #[test]
+    fn ungroup_inlines_body_and_undoes() {
+        let mut app = OctansApp::from_scene(SceneKind::Blank);
+        app.add_blank_zone("group");
+        let cid = *app.composite_branches.keys().next().unwrap();
+        let live = |app: &OctansApp| {
+            app.graph
+                .nodes()
+                .filter(|(_, n)| n.node_type() != octans_core::TOMBSTONE_TYPE)
+                .count()
+        };
+        let before = live(&app);
+        app.selected = Some(NodeId(cid));
+        app.ungroup_selected();
+        assert_eq!(
+            app.graph.node(NodeId(cid)).unwrap().node_type(),
+            octans_core::TOMBSTONE_TYPE,
+            "the composite node is removed"
+        );
+        assert!(!app.composite_branches.contains_key(&cid), "bookkeeping dropped");
+        assert!(live(&app) >= before, "the body was inlined (now {})", live(&app));
+        app.undo();
+        assert_ne!(
+            app.graph.node(NodeId(cid)).unwrap().node_type(),
+            octans_core::TOMBSTONE_TYPE,
+            "one undo restores the group"
+        );
+        assert!(app.composite_branches.contains_key(&cid), "composite bookkeeping restored");
+    }
+
     /// Alt+RMB lazy-connect wires two nodes regardless of drag direction: dragging the threshold
     /// onto the camera still makes cam.frame → threshold.image.
     #[test]

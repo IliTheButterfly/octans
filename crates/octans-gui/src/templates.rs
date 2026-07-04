@@ -207,6 +207,120 @@ impl OctansApp {
         }
     }
 
+    /// Ungroup (Ctrl+Alt+G): inline a selected GROUP composite's body into the parent graph,
+    /// migrating the composite's external wires onto the body's boundary endpoints, then delete
+    /// the composite — the inverse of Ctrl+G. One `Compound` undo. Loops/switches/strategies
+    /// aren't inlinable this way (feedback / multiple branches), so they're refused.
+    pub(crate) fn ungroup_selected(&mut self) {
+        let Some(sel) = self.selected else { return };
+        let Some(info) = self.composite_branches.get(&sel.0).cloned() else {
+            self.edit_error = Some("select a group to ungroup".into());
+            return;
+        };
+        if info.kind != "group" {
+            self.edit_error = Some("only groups can be ungrouped".into());
+            return;
+        }
+        let name = info.branches.first().cloned().unwrap_or_default();
+        let Some(spec) = self
+            .templates
+            .iter()
+            .find(|(n, _)| *n == name)
+            .map(|(_, s)| s.clone())
+        else {
+            return;
+        };
+        let tpl = match GroupTemplate::from_spec(
+            &name,
+            spec,
+            self.node_registry.clone(),
+            self.graph.registry(),
+        ) {
+            Ok(t) => t,
+            Err(e) => {
+                self.edit_error = Some(format!("can't ungroup: {e:?}"));
+                return;
+            }
+        };
+        // Capture the composite's external wires (they'll move to the inlined body's boundary).
+        let incoming: Vec<(NodeId, String, String)> = self
+            .graph
+            .edges()
+            .filter(|e| e.to == sel)
+            .map(|e| (e.from, e.from_port.to_string(), e.to_port.to_string()))
+            .collect();
+        let outgoing: Vec<(String, NodeId, String)> = self
+            .graph
+            .edges()
+            .filter(|e| e.from == sel)
+            .map(|e| (e.from_port.to_string(), e.to, e.to_port.to_string()))
+            .collect();
+        let pos = self
+            .manual_pos
+            .get(&sel.0)
+            .copied()
+            .unwrap_or_else(|| egui::pos2(60.0, 60.0));
+        let nodes_before = self.graph.node_count();
+        let edges_before = self.graph.edges().count();
+        self.batched(|app| {
+            let inst = match app.graph.add_group(&tpl) {
+                Ok(i) => i,
+                Err(e) => {
+                    app.edit_error = Some(format!("can't ungroup: {e:?}"));
+                    return;
+                }
+            };
+            // Record the inlined nodes + their internal edges (undo tombstones them).
+            let new_ids: Vec<usize> = (nodes_before..app.graph.node_count()).collect();
+            let inodes: Vec<(usize, String, serde_json::Value)> = new_ids
+                .iter()
+                .filter_map(|&i| {
+                    app.graph
+                        .node(NodeId(i))
+                        .map(|n| (i, n.node_type().to_string(), n.to_json()))
+                })
+                .collect();
+            let iedges: Vec<EdgeRec> = app
+                .graph
+                .edges()
+                .skip(edges_before)
+                .map(|e| {
+                    (
+                        e.from.0,
+                        e.from_port.to_string(),
+                        e.to.0,
+                        e.to_port.to_string(),
+                    )
+                })
+                .collect();
+            app.push_edit(EditAction::AddMany {
+                nodes: inodes,
+                edges: iedges,
+                frame: None,
+            });
+            // Spread the inlined nodes around the old composite's spot.
+            for (k, &i) in new_ids.iter().enumerate() {
+                app.manual_pos.insert(
+                    i,
+                    pos + egui::vec2((k % 3) as f32 * 190.0, (k / 3) as f32 * 90.0),
+                );
+            }
+            // Migrate the external wires onto the body's boundary endpoints.
+            for (src, sp, comp_in) in &incoming {
+                let (inode, iport) = inst.input(comp_in);
+                app.try_connect(*src, sp, inode, iport);
+            }
+            for (comp_out, dst, dp) in &outgoing {
+                let (onode, oport) = inst.output(comp_out);
+                app.try_connect(onode, oport, *dst, dp);
+            }
+            app.delete_node(sel);
+        });
+        self.selected = None;
+        self.sel_set.clear();
+        self.relayout();
+    }
+
     /// Build a Map/Loop node over a named template (used by placement and by redo).
     /// A `NodeRegistry` that can also rebuild composite nodes from a save file: the standard
     /// factories plus loop/map/strategy/branch_switch factories closing over the file's
