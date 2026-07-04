@@ -119,6 +119,7 @@ impl OctansApp {
             inputs,
             outputs,
             defaults,
+            portals: Vec::new(),
         })
     }
 
@@ -474,6 +475,7 @@ impl OctansApp {
             inputs,
             outputs,
             defaults,
+            portals: Vec::new(),
         }
     }
 

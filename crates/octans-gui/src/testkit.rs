@@ -809,6 +809,51 @@ mod tests {
         let _ = std::fs::remove_file(&path);
     }
 
+    // ===================== loop / group body integrity =====================
+
+    fn live_nodes(h: &Harness) -> usize {
+        h.app
+            .graph
+            .nodes()
+            .filter(|(_, n)| n.node_type() != octans_core::TOMBSTONE_TYPE)
+            .count()
+    }
+
+    #[test]
+    fn loop_floating_node_survives_exit_and_reentry() {
+        let mut h = Harness::new(SceneKind::Blank);
+        h.app.add_blank_zone("loop");
+        let cid = *h.app.composite_branches.keys().next().unwrap();
+        h.app.enter_composite(cid);
+        h.app.add_node_from_catalog("octans.math.value").unwrap(); // floating
+        let inside = live_nodes(&h);
+        h.app.pop_level();
+        h.app.enter_composite(cid);
+        assert_eq!(
+            live_nodes(&h),
+            inside,
+            "a floating node in the loop body survives exit + re-entry"
+        );
+    }
+
+    #[test]
+    fn loop_feedback_portal_survives_exit_and_reentry() {
+        let mut h = Harness::new(SceneKind::Blank);
+        h.app.add_blank_zone("loop");
+        let cid = *h.app.composite_branches.keys().next().unwrap();
+        h.app.enter_composite(cid);
+        h.app.add_feedback_ui(); // a z⁻¹ portal (reader + writer) inside the body
+        let inside = live_nodes(&h);
+        assert!(inside >= 4, "body has gi/go + feedback reader/writer");
+        h.app.pop_level();
+        h.app.enter_composite(cid);
+        assert_eq!(
+            live_nodes(&h),
+            inside,
+            "a feedback portal in the loop body survives exit + re-entry (was total data loss)"
+        );
+    }
+
     /// A Cut event (Ctrl+X) dissolves the selection, reconnecting its through-wire.
     #[test]
     fn cut_event_dissolves() {

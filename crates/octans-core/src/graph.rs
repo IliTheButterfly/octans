@@ -357,6 +357,24 @@ impl Graph {
             .map(|r| (NodeId(r.reader), NodeId(r.writer), &r.ty))
     }
 
+    /// Feedback pairs in serializable form (reader/writer node indices + element + initial), for
+    /// capturing a group/loop BODY that contains portals. Mirrors `to_spec`'s portal capture;
+    /// pairs whose element type has no serializer are skipped.
+    pub fn feedback_specs(&self) -> Vec<crate::serial::PortalSpec> {
+        self.feedback_recs
+            .iter()
+            .filter_map(|r| {
+                let initial = self.registry.serializer(r.ty.id)?(&r.initial)?;
+                Some(crate::serial::PortalSpec {
+                    reader: r.reader,
+                    writer: r.writer,
+                    elem: r.ty.id.to_string(),
+                    initial,
+                })
+            })
+            .collect()
+    }
+
     /// Set a per-instance value for an (unconnected) input port — the editor's "type into the
     /// socket". Read every tick before the port-spec default; also satisfies compile-time
     /// required-input validation. Wired edges still take precedence.

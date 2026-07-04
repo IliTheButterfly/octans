@@ -147,11 +147,33 @@ impl GroupTemplate {
             Box::leak(s.to_string().into_boxed_str())
         }
 
-        // Validate every node type once, so instantiation can't fail on an unknown type.
-        let mut built = Vec::with_capacity(spec.nodes.len());
-        for n in &spec.nodes {
+        // Feedback (z⁻¹) portal slots: their reader/writer nodes are produced from a shared portal
+        // handle, NOT from a factory, so they must be recognized and skipped below.
+        let mut roles: HashMap<usize, (usize, bool)> = HashMap::new();
+        let mut portal_meta: Vec<(TypeSpec, Value)> = Vec::new();
+        for (k, ps) in spec.portals.iter().enumerate() {
+            let elem = leak(&ps.elem);
+            let ty = TypeSpec::scalar(elem);
+            let initial = registry
+                .deserializer(elem)
+                .and_then(|de| de(&ps.initial))
+                .ok_or_else(|| {
+                    crate::serial::BuildError::UnknownNodeType(format!("portal<{}>", ps.elem))
+                })?;
+            roles.insert(ps.reader, (k, true));
+            roles.insert(ps.writer, (k, false));
+            portal_meta.push((ty, initial));
+        }
+
+        // Validate every NON-portal node type once, so instantiation can't fail on an unknown type.
+        let mut built: Vec<Option<Box<dyn Node>>> = Vec::with_capacity(spec.nodes.len());
+        for (idx, n) in spec.nodes.iter().enumerate() {
+            if roles.contains_key(&idx) {
+                built.push(None); // portal reader/writer — built from the portal, not a factory
+                continue;
+            }
             match factories.build(&n.type_id, &n.config) {
-                Some(b) => built.push(b),
+                Some(b) => built.push(Some(b)),
                 None => {
                     return Err(crate::serial::BuildError::UnknownNodeType(
                         n.type_id.clone(),
@@ -166,6 +188,7 @@ impl GroupTemplate {
         for d in &spec.defaults {
             let value = built
                 .get(d.node)
+                .and_then(|o| o.as_ref())
                 .and_then(|n| n.inputs().into_iter().find(|p| p.name == d.port))
                 .and_then(|p| registry.deserializer(p.ty.id))
                 .and_then(|de| de(&d.value));
@@ -206,7 +229,21 @@ impl GroupTemplate {
         Ok(GroupTemplate {
             name: leak(name),
             build: Box::new(move |gb: &mut GroupBuilder| {
-                for (type_id, config) in &nodes {
+                // Fresh portals per instantiation → independent feedback in each copy.
+                let portals: Vec<crate::portal::Portal> = portal_meta
+                    .iter()
+                    .map(|(ty, init)| gb.add_portal(ty.clone(), init.clone()))
+                    .collect();
+                for (idx, (type_id, config)) in nodes.iter().enumerate() {
+                    if let Some(&(k, is_reader)) = roles.get(&idx) {
+                        let node: Box<dyn Node> = if is_reader {
+                            Box::new(portals[k].reader("value"))
+                        } else {
+                            Box::new(portals[k].writer("value"))
+                        };
+                        gb.add_boxed(node);
+                        continue;
+                    }
                     let node = factories
                         .build(type_id, config)
                         .expect("validated at from_spec time");

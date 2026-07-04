@@ -80,7 +80,7 @@ impl OctansApp {
             nodes: spec.nodes.clone(),
             edges: spec.edges.clone(),
             defaults: spec.defaults.clone(),
-            portals: Vec::new(),
+            portals: spec.portals.clone(),
         };
         gspec.build(Self::body_registry(), &self.node_registry).ok()
     }
@@ -219,12 +219,29 @@ impl OctansApp {
                 });
             }
         }
+        // Feedback (z⁻¹) portals inside the body, with reader/writer indices remapped to local
+        // (compacted) node indices. Without this, a portal placed in the body is lost on capture —
+        // its reader/writer have no factory, so the body wipes on the next rebuild.
+        let portals: Vec<octans_core::PortalSpec> = self
+            .graph
+            .feedback_specs()
+            .into_iter()
+            .filter_map(|ps| {
+                Some(octans_core::PortalSpec {
+                    reader: *remap.get(&ps.reader)?,
+                    writer: *remap.get(&ps.writer)?,
+                    elem: ps.elem,
+                    initial: ps.initial,
+                })
+            })
+            .collect();
         BodySpec {
             nodes,
             edges,
             inputs,
             outputs,
             defaults,
+            portals,
         }
     }
 

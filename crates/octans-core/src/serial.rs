@@ -81,6 +81,11 @@ pub struct BodySpec {
     /// Per-instance socket values on body-internal ports (same shape as `GraphSpec.defaults`).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub defaults: Vec<DefaultSpec>,
+    /// Feedback (z⁻¹) portals INSIDE the body — reader/writer node indices + element type. Without
+    /// this a portal placed in a group/loop body is lost on capture (its reader/writer have no
+    /// factory), wiping the body on the next rebuild.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub portals: Vec<PortalSpec>,
 }
 
 type Factory = Box<dyn Fn(&serde_json::Value) -> Box<dyn Node> + Send + Sync>;
