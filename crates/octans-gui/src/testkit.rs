@@ -964,6 +964,39 @@ mod tests {
         let _ = thr;
     }
 
+    #[test]
+    fn disconnect_inside_a_group_does_not_move_body_nodes() {
+        let mut h = Harness::new(SceneKind::Tracker);
+        let cid = *h.app.composite_branches.keys().next().unwrap();
+        h.app.enter_composite(cid);
+        // snapshot body node positions
+        let before: Vec<(usize, egui::Pos2)> = h
+            .app
+            .view
+            .nodes
+            .iter()
+            .filter(|n| !n.dead)
+            .map(|n| (n.id.0, h.app.layout.rects[n.id.0].min))
+            .collect();
+        // disconnect the first internal edge (if any)
+        let target = h
+            .app
+            .graph
+            .edges()
+            .next()
+            .map(|e| (e.to, e.to_port.to_string()));
+        if let Some((to, port)) = target {
+            h.app.disconnect_edit(to, &port);
+        }
+        for (id, p0) in before {
+            assert!(
+                (h.app.layout.rects[id].min - p0).length() < 0.5,
+                "body node {id} moved after a disconnect ({p0:?} → {:?})",
+                h.app.layout.rects[id].min
+            );
+        }
+    }
+
     /// A Cut event (Ctrl+X) dissolves the selection, reconnecting its through-wire.
     #[test]
     fn cut_event_dissolves() {

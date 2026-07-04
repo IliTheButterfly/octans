@@ -152,6 +152,9 @@ impl OctansApp {
         self.containers.clear();
         self.reset_nav_transient();
         self.rebuild_after_edit();
+        // Pin the body's laid-out positions (same as at startup) so edits INSIDE the group — e.g.
+        // disconnecting a wire — don't re-flow the body nodes ("another tidy on disconnect").
+        self.pin_positions();
         self.fit_view();
     }
 
