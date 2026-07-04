@@ -1170,6 +1170,38 @@ mod align_tests {
     fn snap_pos_rounds_to_grid() {
         assert_eq!(OctansApp::snap_pos(pos2(23.0, 57.0)), pos2(20.0, 60.0));
     }
+
+    /// Batch-edit: "copy settings to selected" pushes the active node's config onto every OTHER
+    /// selected node of the same type (and only that type), as one undo step.
+    #[test]
+    fn copy_settings_to_selected_batches_same_type_config() {
+        let mut app = OctansApp::from_scene(SceneKind::Diagnostics);
+        let a = app
+            .add_node_with_config("octans.math.value", serde_json::json!({ "value": 5.0 }))
+            .unwrap();
+        let b = app
+            .add_node_with_config("octans.math.value", serde_json::json!({ "value": 1.0 }))
+            .unwrap();
+        // a different type in the selection must be left untouched
+        let other = app.add_node_from_catalog("octans.std.threshold").unwrap();
+        app.sel_set.insert(a.0);
+        app.sel_set.insert(b.0);
+        app.sel_set.insert(other.0);
+        app.selected = Some(a);
+        assert_eq!(app.copy_settings_targets(), 1, "only the same-type sibling counts");
+        app.copy_settings_to_selected();
+        assert_eq!(
+            app.graph.node(b).unwrap().to_json()["value"],
+            serde_json::json!(5.0),
+            "b took a's value"
+        );
+        app.undo();
+        assert_eq!(
+            app.graph.node(b).unwrap().to_json()["value"],
+            serde_json::json!(1.0),
+            "one undo reverted the batch"
+        );
+    }
 }
 
 #[cfg(test)]
