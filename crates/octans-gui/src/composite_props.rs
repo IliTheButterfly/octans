@@ -414,6 +414,7 @@ impl OctansApp {
             Rename(bool, String, String),
             Remove(bool, String),
             Add(bool, String, String),
+            Retype(bool, String, String),
         }
         let mut op: Option<Op> = None;
 
@@ -426,7 +427,19 @@ impl OctansApp {
                         if ui.small_button("✕").clicked() {
                             op = Some(Op::Remove(is_in, name.clone()));
                         }
-                        ui.weak(tyid.rsplit('.').next().unwrap_or(tyid));
+                        // Editable port TYPE (was a static label).
+                        let mut sel = tyid.clone();
+                        egui::ComboBox::from_id_salt(("iface-retype", tname, is_in, name.as_str()))
+                            .selected_text(tyid.rsplit('.').next().unwrap_or(tyid).to_string())
+                            .width(66.0)
+                            .show_ui(ui, |ui| {
+                                for (label, tid) in crate::navigate::GROUP_IO_TYPES {
+                                    ui.selectable_value(&mut sel, tid.to_string(), *label);
+                                }
+                            });
+                        if sel != *tyid {
+                            op = Some(Op::Retype(is_in, name.clone(), sel));
+                        }
                         let mut nm = name.clone();
                         if ui
                             .add(
@@ -492,6 +505,26 @@ impl OctansApp {
                         ports.retain(|(p, _)| p != &name);
                         set_spec_group_ports(&mut s, idx, &ports);
                         // drop wires touching the removed port on the node's exposed side
+                        s.edges.retain(|e| {
+                            if is_in {
+                                !(e.from == idx && e.from_port == name)
+                            } else {
+                                !(e.to == idx && e.to_port == name)
+                            }
+                        });
+                    }
+                }
+                Op::Retype(is_in, name, elem) => {
+                    if let Some(idx) = target(is_in) {
+                        let mut ports = spec_group_ports(&s, idx);
+                        for (p, t) in ports.iter_mut() {
+                            if *p == name {
+                                *t = elem.clone();
+                            }
+                        }
+                        set_spec_group_ports(&mut s, idx, &ports);
+                        // a type change invalidates the wires on this port's exposed side — drop
+                        // them (the same way Remove does; the boundary type comes from the port).
                         s.edges.retain(|e| {
                             if is_in {
                                 !(e.from == idx && e.from_port == name)

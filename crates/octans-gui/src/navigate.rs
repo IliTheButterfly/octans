@@ -430,6 +430,43 @@ impl OctansApp {
         self.recompile();
     }
 
+    /// Change the TYPE of an existing Group I/O port: rebuild the node with the new element type
+    /// and drop the wires on its exposed side (a type change makes them invalid — the boundary
+    /// type is derived from the port). Captured in the body's TemplateEdit on exit, which rebuilds
+    /// composites using the group (matching the rename/remove behaviour). No-op if unchanged.
+    pub(crate) fn retype_group_port(&mut self, node_id: usize, name: &str, new_elem: &str) {
+        use octans_core::GROUP_INPUT_TYPE;
+        let mut ports = self.group_io_ports(node_id);
+        let Some(slot) = ports.iter_mut().find(|(n, _)| n == name) else {
+            return;
+        };
+        if slot.1 == new_elem {
+            return;
+        }
+        slot.1 = new_elem.to_string();
+        let is_in =
+            self.graph.node(NodeId(node_id)).map(|n| n.node_type()) == Some(GROUP_INPUT_TYPE);
+        // Wires on the exposed side of this port become type-invalid; collect then drop them.
+        let victims: Vec<(usize, String, usize, String)> = if is_in {
+            self.graph
+                .edges()
+                .filter(|e| e.from.0 == node_id && e.from_port == name)
+                .map(|e| (e.from.0, e.from_port.to_string(), e.to.0, e.to_port.to_string()))
+                .collect()
+        } else {
+            self.graph
+                .edges()
+                .filter(|e| e.to.0 == node_id && e.to_port == name)
+                .map(|e| (e.from.0, e.from_port.to_string(), e.to.0, e.to_port.to_string()))
+                .collect()
+        };
+        self.set_group_io_ports(node_id, &ports);
+        for (f, fp, t, tp) in victims {
+            self.graph.remove_edge(NodeId(f), &fp, NodeId(t), &tp);
+        }
+        self.recompile();
+    }
+
     /// The port editor shown when a Group Input / Output node is selected inside a body: rename /
     /// remove existing ports, and add a new one with a type picked from a dropdown. Rows lay the
     /// name field out to fill the panel (buttons pinned right) so it can't be squeezed off-screen.
@@ -454,6 +491,7 @@ impl OctansApp {
             Rename(String, String),
             Remove(String),
             Add(String, String),
+            Retype(String, String),
         }
         let mut op: Option<Op> = None;
         for (name, tyid) in &ports {
@@ -463,7 +501,19 @@ impl OctansApp {
                     if ui.small_button("✕").on_hover_text("remove port").clicked() {
                         op = Some(Op::Remove(name.clone()));
                     }
-                    ui.weak(tyid.rsplit('.').next().unwrap_or(tyid));
+                    // Editable port TYPE (was a static label).
+                    let mut sel = tyid.clone();
+                    egui::ComboBox::from_id_salt(("gio-retype", node_id, name.as_str()))
+                        .selected_text(tyid.rsplit('.').next().unwrap_or(tyid).to_string())
+                        .width(66.0)
+                        .show_ui(ui, |ui| {
+                            for (label, tid) in GROUP_IO_TYPES {
+                                ui.selectable_value(&mut sel, tid.to_string(), *label);
+                            }
+                        });
+                    if sel != *tyid {
+                        op = Some(Op::Retype(name.clone(), sel));
+                    }
                     let mut nm = name.clone();
                     if ui
                         .add(
@@ -528,6 +578,7 @@ impl OctansApp {
                 self.add_group_port(node_id, &name, &ty);
                 self.new_port_name.clear();
             }
+            Some(Op::Retype(name, ty)) => self.retype_group_port(node_id, &name, &ty),
             None => {}
         }
     }
@@ -862,5 +913,36 @@ mod iface_tests {
         assert!(has(&app, "extra"), "port added to the Group Input node");
         app.remove_group_port(gi.0, "extra");
         assert!(!has(&app, "extra"), "port removed again");
+    }
+
+    /// The Group I/O port editor can change an existing port's TYPE.
+    #[test]
+    fn group_io_port_editor_retypes_a_port() {
+        let mut app = OctansApp::from_scene(SceneKind::Loops);
+        let fib = fib_loop(&app);
+        app.enter_composite(fib.0);
+        let gi = app
+            .graph
+            .nodes()
+            .find(|(_, n)| n.node_type() == octans_core::GROUP_INPUT_TYPE)
+            .map(|(id, _)| id)
+            .expect("body has a Group Input node");
+        app.add_group_port(gi.0, "amt", "octans.f64");
+        let ty = |app: &OctansApp| {
+            app.graph
+                .node(gi)
+                .unwrap()
+                .outputs()
+                .iter()
+                .find(|s| s.name == "amt")
+                .map(|s| s.ty.id.to_string())
+        };
+        assert_eq!(ty(&app).as_deref(), Some("octans.f64"));
+        app.retype_group_port(gi.0, "amt", "octans.i64");
+        assert_eq!(
+            ty(&app).as_deref(),
+            Some("octans.i64"),
+            "the port's type was changed"
+        );
     }
 }
