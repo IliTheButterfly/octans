@@ -908,11 +908,28 @@ impl OctansApp {
                         pin_font.clone(),
                         Color32::from_gray(190),
                     );
-                    let w = 68.0 * zoom;
-                    let field = egui::Rect::from_min_size(
-                        cam.to_screen(pos2(wr.right() - 8.0, wy), origin)
-                            - egui::vec2(w, 8.0 * zoom),
-                        egui::vec2(w, 16.0 * zoom),
+                    // Place the value field on the LEFT (input) side of the row, right after the
+                    // socket name, and cap it before any output label sharing this row: inputs are
+                    // edited on the left, outputs read on the right, so the two no longer overlap.
+                    // (The old right-anchored field collided with the output's right-aligned label
+                    // whenever an unconnected input and an output landed on the same row.)
+                    let char_w = 6.0; // ~monospace advance in world units at this font size
+                    let name_w = p.name.chars().count() as f32 * char_w;
+                    let field_l = wr.left() + 8.0 + name_w + 6.0;
+                    let out_here = if hide_outputs { None } else { vn.outputs.get(j) };
+                    let field_r = match out_here {
+                        Some(o) => {
+                            let ow =
+                                format!("{}: {}", o.name, o.ty).chars().count() as f32 * char_w;
+                            (wr.right() - 10.0 - ow - 6.0).max(field_l + 24.0)
+                        }
+                        None => wr.right() - 8.0,
+                    };
+                    let fl = cam.to_screen(pos2(field_l, wy), origin);
+                    let fr = cam.to_screen(pos2(field_r, wy), origin);
+                    let field = egui::Rect::from_min_max(
+                        pos2(fl.x, fl.y - 8.0 * zoom),
+                        pos2(fr.x, fl.y + 8.0 * zoom),
                     );
                     let mut edited = val;
                     let changed = match &mut edited {

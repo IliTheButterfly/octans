@@ -11,9 +11,22 @@ fn main() -> eframe::Result<()> {
     .init();
     log::info!("octans-gui starting");
 
+    // OCTANS_SCENE picks the initial scene (pairs with OCTANS_SCREENSHOT to capture a specific
+    // scene): blank, tracker, diagnostics, robustness, strategy, playground, branches, loops.
+    let scene = match std::env::var("OCTANS_SCENE").as_deref() {
+        Ok("blank") => SceneKind::Blank,
+        Ok("diagnostics") => SceneKind::Diagnostics,
+        Ok("robustness") => SceneKind::Robustness,
+        Ok("strategy") => SceneKind::Strategy,
+        Ok("playground") => SceneKind::Playground,
+        Ok("branches") => SceneKind::Branches,
+        Ok("loops") => SceneKind::Loops,
+        _ => SceneKind::Tracker,
+    };
+
     eframe::run_native(
         "Octans — watch it run",
         eframe::NativeOptions::default(),
-        Box::new(|cc| Ok(Box::new(OctansApp::new(cc, SceneKind::Tracker)))),
+        Box::new(move |cc| Ok(Box::new(OctansApp::new(cc, scene)))),
     )
 }

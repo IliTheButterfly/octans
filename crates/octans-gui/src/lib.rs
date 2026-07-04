@@ -23,6 +23,7 @@ pub mod profiler;
 pub mod pyxis;
 pub mod scene;
 pub mod schedule;
+pub mod screenshot;
 pub mod templates;
 pub mod theme;
 pub mod viewport;
@@ -365,6 +366,8 @@ pub struct OctansApp {
     pub(crate) cut_stroke: Vec<egui::Pos2>,
     /// Whether the Blender theme has been installed (once, on first frame).
     pub(crate) themed: bool,
+    /// Dev/CI screenshot capture state (from `OCTANS_SCREENSHOT`); `None` in normal use.
+    pub(crate) screenshot: Option<screenshot::Screenshot>,
     /// Per-node header color override (Blender's node color tags), by id → sRGB.
     pub(crate) node_colors: HashMap<usize, [u8; 3]>,
     /// Custom display labels per node (rename), by id.
@@ -496,6 +499,7 @@ impl OctansApp {
             previewed: HashSet::new(),
             cut_stroke: Vec::new(),
             themed: false,
+            screenshot: screenshot::Screenshot::from_env(),
             node_colors: HashMap::new(),
             node_labels: HashMap::new(),
             find_query: String::new(),
@@ -1489,6 +1493,9 @@ impl eframe::App for OctansApp {
         if self.run == RunState::Playing {
             ctx.request_repaint();
         }
+
+        // Dev/CI capture: render a few frames, grab the framebuffer, write a PNG, then close.
+        self.tick_screenshot(ctx);
     }
 }
 
