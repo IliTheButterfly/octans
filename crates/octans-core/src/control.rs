@@ -99,13 +99,21 @@ impl Node for Switch {
 /// iteration (a repeat zone). The body may carry **multiple** loop-through values: boundary
 /// inputs and outputs are paired by sorted-name order and must match pairwise in count and type.
 /// A [`LoopIndex`] node inside the body receives the current iteration number.
+/// Reserved boundary-input name: a loop-body input called `index` is the implicit iteration
+/// counter (Blender's Repeat Input "Iteration" socket) — injected each pass, NOT a loop-through,
+/// so it needs no paired output. Lets a body read the iteration without a separate `LoopIndex` node.
+pub const LOOP_INDEX_PORT: &str = "index";
+
 pub struct Loop {
     body: Body,
     count: usize,
-    /// Boundary indices paired positionally after sorting each side by name.
+    /// Boundary indices paired positionally after sorting each side by name (loop-through only —
+    /// the `index` boundary is excluded).
     in_sorted: Vec<usize>,
     out_sorted: Vec<usize>,
-    /// Body-local indices of `LoopIndex` nodes (injected with the iteration each pass).
+    /// Boundary-input indices named `index` — injected with the iteration each pass, unpaired.
+    index_inputs: Vec<usize>,
+    /// Body-local indices of `LoopIndex` nodes (also injected with the iteration each pass).
     index_nodes: Vec<usize>,
 }
 
@@ -123,13 +131,20 @@ impl Loop {
             !body.inputs.is_empty(),
             "Loop body needs at least one input"
         );
+        // The implicit `index` input(s) are injected, not looped-through, so exclude them from the
+        // input/output pairing.
+        let index_inputs: Vec<usize> = (0..body.inputs.len())
+            .filter(|&i| body.inputs[i].name == LOOP_INDEX_PORT)
+            .collect();
+        let mut in_sorted: Vec<usize> = (0..body.inputs.len())
+            .filter(|&i| body.inputs[i].name != LOOP_INDEX_PORT)
+            .collect();
         assert_eq!(
-            body.inputs.len(),
+            in_sorted.len(),
             body.outputs.len(),
-            "Loop body needs matching input/output counts (each output feeds back into its \
-             paired input)"
+            "Loop body needs matching loop-through input/output counts (each output feeds back \
+             into its paired input; an `index` input is the implicit iteration counter, unpaired)"
         );
-        let mut in_sorted: Vec<usize> = (0..body.inputs.len()).collect();
         in_sorted.sort_by_key(|&i| body.inputs[i].name);
         let mut out_sorted: Vec<usize> = (0..body.outputs.len()).collect();
         out_sorted.sort_by_key(|&i| body.outputs[i].name);
@@ -147,6 +162,7 @@ impl Loop {
             count,
             in_sorted,
             out_sorted,
+            index_inputs,
             index_nodes,
         }
     }
@@ -171,6 +187,7 @@ impl Node for Loop {
             self.body
                 .inputs
                 .iter()
+                .filter(|b| b.name != LOOP_INDEX_PORT)
                 .map(|b| PortSpec::new(b.name, b.ty.clone())),
         );
         v
@@ -215,6 +232,11 @@ impl Node for Loop {
             }
             for &n in &self.index_nodes {
                 injected.insert((n, "i"), Value::new(iter as f64));
+            }
+            // Implicit `index` boundary input(s): inject the iteration into their inner endpoints.
+            for &ii in &self.index_inputs {
+                let b = &self.body.inputs[ii];
+                injected.insert((b.node, b.port), Value::new(iter as f64));
             }
             let store = self.body.run(ctx, state, &injected);
             for (k, &o) in self.out_sorted.iter().enumerate() {

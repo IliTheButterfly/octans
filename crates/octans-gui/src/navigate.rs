@@ -443,11 +443,29 @@ impl OctansApp {
     /// Keep a loop's sibling Group I/O in lockstep with `node_id`'s ports (names + types),
     /// dropping the sibling's now-invalid exposed-side wires (a port that was removed or retyped).
     fn mirror_loop_io(&mut self, node_id: usize) {
-        use octans_core::GROUP_INPUT_TYPE;
+        use octans_core::{GROUP_INPUT_TYPE, LOOP_INDEX_PORT};
         let Some(sib) = self.loop_io_sibling(node_id) else {
             return;
         };
-        let want = self.group_io_ports(node_id);
+        let sib_is_in =
+            self.graph.node(NodeId(sib)).map(|n| n.node_type()) == Some(GROUP_INPUT_TYPE);
+        // Only the LOOP-THROUGH ports are kept in lockstep — the implicit `index` input (Blender's
+        // Repeat "Iteration" socket) lives on the input side alone and is never mirrored across.
+        let through: Vec<(String, String)> = self
+            .group_io_ports(node_id)
+            .into_iter()
+            .filter(|(n, _)| n != LOOP_INDEX_PORT)
+            .collect();
+        // Preserve the sibling's own `index` port (present only when the sibling IS the input side).
+        let sib_index: Vec<(String, String)> = self
+            .group_io_ports(sib)
+            .into_iter()
+            .filter(|(n, _)| n == LOOP_INDEX_PORT)
+            .collect();
+        let mut want = through;
+        if sib_is_in {
+            want.extend(sib_index);
+        }
         let have = self.group_io_ports(sib);
         if want == have {
             return;
@@ -463,8 +481,6 @@ impl OctansApp {
             })
             .map(|(n, _)| n.clone())
             .collect();
-        let sib_is_in =
-            self.graph.node(NodeId(sib)).map(|n| n.node_type()) == Some(GROUP_INPUT_TYPE);
         self.set_group_io_ports(sib, &want);
         for name in invalid {
             let victims: Vec<(usize, String, usize, String)> = if sib_is_in {
@@ -788,6 +804,28 @@ impl OctansApp {
                 op = Some(Op::Add(name, self.new_port_type.clone()));
             }
         });
+        // Inside a LOOP body, the Group Input can expose the implicit iteration counter with one
+        // click (Blender's Repeat "Iteration" socket) — no separate LoopIndex node needed. It's
+        // injected each pass and, unlike loop-through ports, is never mirrored to the output side.
+        let in_loop_body = self
+            .edit_stack
+            .last()
+            .and_then(|l| l.composite_branches.get(&l.composite_id))
+            .map(|i| i.kind == "loop")
+            .unwrap_or(false);
+        if is_in
+            && in_loop_body
+            && !ports.iter().any(|(n, _)| n == octans_core::LOOP_INDEX_PORT)
+            && ui
+                .button("＋ loop index")
+                .on_hover_text("expose the current iteration (0-based) to the body")
+                .clicked()
+        {
+            op = Some(Op::Add(
+                octans_core::LOOP_INDEX_PORT.to_string(),
+                "octans.f64".to_string(),
+            ));
+        }
         match op {
             Some(Op::Rename(old, new)) => self.rename_group_port(node_id, &old, &new),
             Some(Op::Remove(name)) => self.remove_group_port(node_id, &name),

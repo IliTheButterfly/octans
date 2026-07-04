@@ -990,6 +990,52 @@ mod tests {
         );
     }
 
+    /// The implicit loop `index` port: added on the Group Input side only, it is NOT mirrored to
+    /// the output side and NOT exposed as a wireable input on the Loop node (it's injected).
+    #[test]
+    fn loop_index_port_is_input_only_and_not_exposed() {
+        let mut h = Harness::new(SceneKind::Blank);
+        h.app.add_blank_zone("loop");
+        let cid = *h.app.composite_branches.keys().next().unwrap();
+        h.app.enter_composite(cid);
+        let gi = h
+            .app
+            .graph
+            .nodes()
+            .find(|(_, n)| n.node_type() == octans_core::GROUP_INPUT_TYPE)
+            .map(|(id, _)| id)
+            .unwrap();
+        let go = h
+            .app
+            .graph
+            .nodes()
+            .find(|(_, n)| n.node_type() == octans_core::GROUP_OUTPUT_TYPE)
+            .map(|(id, _)| id)
+            .unwrap();
+        let out_ports_before = h.app.graph.node(go).unwrap().outputs().len();
+        h.app.add_group_port(gi.0, octans_core::LOOP_INDEX_PORT, "octans.f64");
+        // the output side was NOT given a matching `index` port (index is unpaired, input-only)
+        assert_eq!(
+            h.app.graph.node(go).unwrap().outputs().len(),
+            out_ports_before,
+            "the index port was not mirrored to the output side"
+        );
+        h.app.pop_level();
+        assert!(h.app.compile_error.is_none(), "loop with an index port compiles");
+        let node = h.app.graph.node(NodeId(cid)).unwrap();
+        let ins: Vec<&str> = node.inputs().iter().map(|p| p.name).collect();
+        assert!(
+            !ins.contains(&octans_core::LOOP_INDEX_PORT),
+            "the index input is injected, not exposed on the loop node: {ins:?}"
+        );
+        // loop-through balance preserved: inputs (minus `count`) == outputs
+        assert_eq!(
+            node.inputs().len() - 1,
+            node.outputs().len(),
+            "loop-through in/out still matched"
+        );
+    }
+
     #[test]
     fn group_input_virtual_socket_adds_a_port_on_connect() {
         let mut h = Harness::new(SceneKind::Blank);
