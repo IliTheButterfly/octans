@@ -10,6 +10,9 @@ use std::io::BufWriter;
 pub(crate) struct Screenshot {
     pub path: String,
     pub frame: u32,
+    /// Optional forced camera zoom (`OCTANS_ZOOM`), applied once — lets us verify that on-canvas
+    /// value widgets scale with zoom.
+    pub zoom: Option<f32>,
 }
 
 impl Screenshot {
@@ -18,7 +21,11 @@ impl Screenshot {
         std::env::var("OCTANS_SCREENSHOT")
             .ok()
             .filter(|s| !s.is_empty())
-            .map(|path| Self { path, frame: 0 })
+            .map(|path| Self {
+                path,
+                frame: 0,
+                zoom: std::env::var("OCTANS_ZOOM").ok().and_then(|s| s.parse().ok()),
+            })
     }
 }
 
@@ -31,6 +38,12 @@ impl OctansApp {
         };
         ctx.request_repaint(); // keep frames flowing until we've captured
         sc.frame += 1;
+        if sc.frame == 1 {
+            if let Some(z) = sc.zoom {
+                // Zoom about the current top-left so the near-origin scene stays on screen.
+                self.camera.zoom = z;
+            }
+        }
         if sc.frame == 12 {
             ctx.send_viewport_cmd(egui::ViewportCommand::Screenshot(egui::UserData::default()));
         }

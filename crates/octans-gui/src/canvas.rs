@@ -1109,7 +1109,7 @@ impl OctansApp {
                         pos2(fr.x, fl.y + 8.0 * zoom),
                     );
                     let mut edited = val;
-                    let changed = match &mut edited {
+                    let changed = zoomed_widget(ui, zoom, |ui| match &mut edited {
                         crate::inspector::SocketVal::F(x) => {
                             ui.put(field, egui::DragValue::new(x).speed(0.05)).changed()
                         }
@@ -1122,7 +1122,7 @@ impl OctansApp {
                         crate::inspector::SocketVal::B(x) => {
                             ui.put(field, egui::Checkbox::without_text(x)).changed()
                         }
-                    };
+                    });
                     if changed {
                         inline_edits.push((vn.id, p.name.to_string(), p.ty_id, edited));
                     }
@@ -1179,7 +1179,7 @@ impl OctansApp {
                                 - egui::vec2(w, 8.0 * zoom),
                             egui::vec2(w, 16.0 * zoom),
                         );
-                        match kind {
+                        zoomed_widget(ui, zoom, |ui| match kind {
                             octans_core::ParamKind::Bool => {
                                 let mut b = cur.as_bool().unwrap_or(false);
                                 if ui
@@ -1210,7 +1210,7 @@ impl OctansApp {
                                 }
                             }
                             _ => {}
-                        }
+                        });
                     }
                 }
             }
@@ -1411,12 +1411,14 @@ impl OctansApp {
         if let Some(hdr) = rename_header {
             if let Some((id, mut draft)) = self.rename_active.take() {
                 let esc = ui.input(|i| i.key_pressed(egui::Key::Escape));
-                let field = ui.put(
-                    hdr,
-                    egui::TextEdit::singleline(&mut draft)
-                        .font(egui::TextStyle::Monospace)
-                        .hint_text("name"),
-                );
+                let field = zoomed_widget(ui, zoom, |ui| {
+                    ui.put(
+                        hdr,
+                        egui::TextEdit::singleline(&mut draft)
+                            .font(egui::TextStyle::Monospace)
+                            .hint_text("name"),
+                    )
+                });
                 field.request_focus();
                 let enter = field.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
                 if esc {
@@ -2307,6 +2309,27 @@ fn stroke_crosses_edge(stroke: &[Pos2], p0: Pos2, p1: Pos2, zoom: f32) -> bool {
             .windows(2)
             .any(|c| segments_intersect(s[0], s[1], c[0], c[1]))
     })
+}
+
+/// Put an interactive widget on the canvas with its text + spacing scaled to `zoom`. `ui.put`
+/// forces the widget into a zoom-scaled RECT, but egui widgets still lay out their contents
+/// (number/label font, checkbox icon, button padding) at the fixed default style — so at 2× zoom
+/// the box grows while the digits stay tiny. Scoping a scaled style makes the contents track the
+/// canvas scale. Identity at zoom 1.0.
+fn zoomed_widget<R>(ui: &mut egui::Ui, zoom: f32, add: impl FnOnce(&mut egui::Ui) -> R) -> R {
+    ui.scope(|ui| {
+        let s = ui.style_mut();
+        for font in s.text_styles.values_mut() {
+            font.size = (font.size * zoom).max(4.0);
+        }
+        s.spacing.interact_size *= zoom;
+        s.spacing.button_padding *= zoom;
+        s.spacing.icon_width *= zoom;
+        s.spacing.icon_width_inner *= zoom;
+        s.spacing.icon_spacing *= zoom;
+        add(ui)
+    })
+    .inner
 }
 
 /// Do segments p1p2 and p3p4 intersect? (orientation test — for the knife-cut crossing check.)
