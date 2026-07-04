@@ -785,27 +785,28 @@ mod tests {
         let _ = std::fs::remove_file(&path);
     }
 
-    /// Documents a known gap: the tracker uses the generic `vec_const` source, which has no serde
-    /// factory, so its graph can't be reloaded. When `vec_const` becomes round-trippable, flip
-    /// this to assert success.
+    /// The tracker (which uses the generic `vec_const` source, incl. `VecConst<Proj>`) now
+    /// round-trips through save/load.
     #[test]
-    fn vec_const_scene_does_not_round_trip_yet() {
+    fn vec_const_scene_round_trips() {
         let path = std::env::temp_dir().join(format!("octans_vc_{}.json", std::process::id()));
         let p = path.to_string_lossy().to_string();
         let mut a = Harness::new(SceneKind::Tracker);
         a.app.graph_path = p.clone();
+        let live = |h: &Harness| {
+            h.app
+                .graph
+                .nodes()
+                .filter(|(_, n)| n.node_type() != octans_core::TOMBSTONE_TYPE)
+                .count()
+        };
+        let (n, edges) = (live(&a), a.app.graph.edges().count());
         a.app.save_graph();
         let mut b = Harness::new(SceneKind::Blank);
         b.app.graph_path = p.clone();
         b.app.load_graph();
-        assert!(
-            b.app
-                .io_status
-                .as_deref()
-                .is_some_and(|s| s.contains("vec_const")),
-            "known gap: vec_const isn't serde-registered (load: {:?})",
-            b.app.io_status
-        );
+        assert_eq!(live(&b), n, "tracker node count round-trips (load: {:?})", b.app.io_status);
+        assert_eq!(b.app.graph.edges().count(), edges, "tracker edges round-trip");
         let _ = std::fs::remove_file(&path);
     }
 

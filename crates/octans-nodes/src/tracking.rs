@@ -16,6 +16,23 @@ use std::any::Any;
 #[derive(Clone, PartialEq, Debug)]
 pub struct Proj(pub Matrix3x4<f64>);
 
+// Manual serde (nalgebra's serde feature is off): a Proj is its 12 elements (column-major), so a
+// `VecConst<Proj>` — the tracker's camera set — round-trips through save/load.
+impl Serialize for Proj {
+    fn serialize<S: serde::Serializer>(&self, s: S) -> Result<S::Ok, S::Error> {
+        self.0.as_slice().serialize(s)
+    }
+}
+impl<'de> Deserialize<'de> for Proj {
+    fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        let v: Vec<f64> = Vec::deserialize(d)?;
+        if v.len() != 12 {
+            return Err(serde::de::Error::custom("Proj needs 12 elements"));
+        }
+        Ok(Proj(Matrix3x4::from_column_slice(&v)))
+    }
+}
+
 /// A 2D image observation (normalized/undistorted coords).
 #[derive(Clone, PartialEq, Debug, Serialize, Deserialize)]
 pub struct Px(pub [f64; 2]);
