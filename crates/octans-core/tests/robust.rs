@@ -101,21 +101,18 @@ fn a_missing_required_input_skips_the_node_and_cascades() {
 }
 
 #[test]
-fn compile_rejects_an_unconnected_required_input() {
+fn an_unconnected_required_input_skips_not_errors() {
     let mut reg = Registry::new();
     register_primitives(&mut reg);
     let mut g = Graph::new(reg);
-    // Echo's required `in` is left unconnected: it could never receive a value.
+    // Echo's required `in` is left unconnected. This is NOT a compile error — a floating /
+    // work-in-progress node must not break the whole graph; it's simply skipped each tick.
     let echo = g.add(Echo);
 
-    match Mira::compile(&g) {
-        Err(CompileError::UnconnectedInput { node, port }) => {
-            assert_eq!(node, echo);
-            assert_eq!(port, "in");
-        }
-        Err(e) => panic!("expected UnconnectedInput, got {e:?}"),
-        Ok(_) => panic!("expected compile to fail on unconnected required input"),
-    }
+    let mut e = Mira::compile(&g).expect("compiles: an unconnected input is a skip, not an error");
+    let t = e.run_tick(&g);
+    assert!(t.skipped.contains(&echo), "the node is skipped");
+    assert!(t.faults.is_empty(), "a skip is not a fault");
 }
 
 #[test]

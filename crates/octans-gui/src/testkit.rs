@@ -942,6 +942,28 @@ mod tests {
         assert_eq!(live_nodes(&h), before, "body intact after exit + re-entry");
     }
 
+    #[test]
+    fn floating_node_is_a_warning_not_an_error() {
+        let mut h = Harness::new(SceneKind::Diagnostics);
+        // threshold needs `image`; adding it unconnected must NOT break the graph.
+        let thr = h.app.add_node_from_catalog("octans.std.threshold").unwrap();
+        assert!(
+            h.app.compile_error.is_none(),
+            "a floating node with an unconnected input compiles (skips at runtime): {:?}",
+            h.app.compile_error
+        );
+        // and it's part of the saved spec (nothing prunes floating nodes)
+        let saved = h
+            .app
+            .graph
+            .to_spec()
+            .nodes
+            .iter()
+            .any(|n| n.type_id == "octans.std.threshold");
+        assert!(saved, "the floating node is saved");
+        let _ = thr;
+    }
+
     /// A Cut event (Ctrl+X) dissolves the selection, reconnecting its through-wire.
     #[test]
     fn cut_event_dissolves() {

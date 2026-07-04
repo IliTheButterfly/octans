@@ -784,7 +784,9 @@ mod tests {
 
         app.delete_node(thr);
         assert_eq!(app.graph.node(thr).unwrap().node_type(), TOMBSTONE_TYPE);
-        assert!(app.compile_error.is_some(), "blobcount lost its feeder");
+        // blobcount lost its feeder but the graph still compiles — it just skips at runtime (an
+        // unconnected required input is a warning, not a fatal error).
+        assert!(app.compile_error.is_none(), "graph still compiles");
 
         app.undo();
         assert_eq!(
