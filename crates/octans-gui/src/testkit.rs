@@ -173,6 +173,15 @@ impl Harness {
     pub fn empty_point(&self) -> Pos2 {
         pos2(500.0, 520.0)
     }
+
+    /// First live node whose type id contains `needle`.
+    pub fn find(&self, needle: &str) -> Option<usize> {
+        self.app
+            .graph
+            .nodes()
+            .find(|(_, n)| n.node_type().contains(needle))
+            .map(|(id, _)| id.0)
+    }
 }
 
 #[cfg(test)]
@@ -324,6 +333,216 @@ mod tests {
             h.app.graph.node(NodeId(1)).unwrap().node_type(),
             octans_core::TOMBSTONE_TYPE,
             "X deleted the selected node"
+        );
+    }
+
+    // --- second batch of reported bugs (write failing, then fix) ---
+
+    #[test]
+    fn diag_paste_camera_sim() {
+        let mut h = Harness::new(SceneKind::Tracker);
+        let cam = h.find("camera_sim").expect("tracker has a camera_sim");
+        h.app.sel_set.clear();
+        h.app.sel_set.insert(cam);
+        let before = h.app.graph.node_count();
+        h.raw_event(Event::Copy);
+        h.raw_event(Event::Paste(String::new()));
+        assert_eq!(
+            h.app.graph.node_count(),
+            before + 1,
+            "pasting a camera_sim adds a node (clipboard err: {:?}, io: {:?})",
+            h.app.edit_error,
+            h.app.io_status
+        );
+    }
+
+    #[test]
+    fn diag_duplicate_map_composite() {
+        let mut h = Harness::new(SceneKind::Tracker);
+        let map = h.find("map").or_else(|| {
+            h.app
+                .composite_branches
+                .keys()
+                .next()
+                .copied()
+        });
+        let map = map.expect("tracker has a composite");
+        let before = h.app.graph.node_count();
+        h.app.duplicate_node(NodeId(map));
+        assert!(
+            h.app.graph.node_count() > before,
+            "duplicating a composite adds a node (err: {:?})",
+            h.app.edit_error
+        );
+    }
+
+    #[test]
+    fn diag_cut_link_does_not_move_nodes() {
+        let mut h = Harness::new(SceneKind::Diagnostics);
+        // snapshot positions
+        let before: Vec<(usize, egui::Pos2)> = h
+            .app
+            .view
+            .nodes
+            .iter()
+            .filter(|n| !n.dead)
+            .map(|n| (n.id.0, h.app.layout.rects[n.id.0].min))
+            .collect();
+        // cut cam→threshold with a Ctrl+RMB slash
+        let c0 = h.node_center(0);
+        let c1 = h.node_center(1);
+        let midx = (c0.x + c1.x) * 0.5;
+        let y = (c0.y + c1.y) * 0.5;
+        h.with_mods(ctrl());
+        h.drag(Secondary, pos2(midx, y - 60.0), pos2(midx, y + 60.0));
+        h.clear_mods();
+        h.frame();
+        for (id, p0) in before {
+            let p1 = h.app.layout.rects[id].min;
+            assert!(
+                (p1 - p0).length() < 0.5,
+                "node {id} moved after a cut ({p0:?} → {p1:?})"
+            );
+        }
+    }
+
+    #[test]
+    fn diag_group_input_edit_propagates_to_composite() {
+        let mut h = Harness::new(SceneKind::Tracker);
+        let cid = *h
+            .app
+            .composite_branches
+            .keys()
+            .next()
+            .expect("tracker has a composite");
+        let inputs = |h: &Harness| h.app.graph.node(NodeId(cid)).unwrap().inputs().len();
+        let before = inputs(&h);
+        h.app.enter_composite(cid);
+        let gi = h
+            .app
+            .graph
+            .nodes()
+            .find(|(_, n)| n.node_type() == octans_core::GROUP_INPUT_TYPE)
+            .map(|(id, _)| id)
+            .expect("body has a Group Input");
+        h.app.add_group_port(gi.0, "gain", "octans.f64");
+        h.app.pop_level();
+        assert_eq!(
+            inputs(&h),
+            before + 1,
+            "adding a group input adds a matching input port on the composite node (err {:?})",
+            h.app.edit_error
+        );
+    }
+
+    #[test]
+    fn diag_group_retype_propagates_to_composite() {
+        let mut h = Harness::new(SceneKind::Tracker);
+        let cid = *h.app.composite_branches.keys().next().unwrap();
+        h.app.enter_composite(cid);
+        let gi = h
+            .app
+            .graph
+            .nodes()
+            .find(|(_, n)| n.node_type() == octans_core::GROUP_INPUT_TYPE)
+            .map(|(id, _)| id)
+            .unwrap();
+        h.app.add_group_port(gi.0, "amt", "octans.f64");
+        h.app.retype_group_port(gi.0, "amt", "octans.i64");
+        h.app.pop_level();
+        let has_i64 = h
+            .app
+            .graph
+            .node(NodeId(cid))
+            .unwrap()
+            .inputs()
+            .iter()
+            .any(|p| p.ty.id == "octans.i64");
+        assert!(
+            has_i64,
+            "the retyped group input (i64) shows on the composite node; ports: {:?}",
+            h.app
+                .graph
+                .node(NodeId(cid))
+                .unwrap()
+                .inputs()
+                .iter()
+                .map(|p| (p.name, p.ty.id))
+                .collect::<Vec<_>>()
+        );
+    }
+
+    #[test]
+    fn diag_blank_group_interface_propagates() {
+        let mut h = Harness::new(SceneKind::Blank);
+        h.app.add_blank_zone("group");
+        let cid = *h
+            .app
+            .composite_branches
+            .keys()
+            .next()
+            .expect("blank group placed");
+        let inputs = |h: &Harness| h.app.graph.node(NodeId(cid)).unwrap().inputs().len();
+        let before = inputs(&h);
+        h.app.enter_composite(cid);
+        let gi = h
+            .app
+            .graph
+            .nodes()
+            .find(|(_, n)| n.node_type() == octans_core::GROUP_INPUT_TYPE)
+            .map(|(id, _)| id)
+            .expect("blank group body has a Group Input");
+        h.app.add_group_port(gi.0, "x", "octans.f64");
+        h.app.pop_level();
+        assert_eq!(
+            inputs(&h),
+            before + 1,
+            "a freshly-created group's added input shows on the group node (err {:?})",
+            h.app.edit_error
+        );
+    }
+
+    #[test]
+    fn diag_group_rename_keeps_external_wire() {
+        let mut h = Harness::new(SceneKind::Tracker);
+        let cid = *h.app.composite_branches.keys().next().unwrap();
+        // an external node feeding one of the composite's input ports
+        let ext = h
+            .app
+            .graph
+            .edges()
+            .find(|e| e.to.0 == cid)
+            .map(|e| e.to_port.to_string());
+        let Some(old_port) = ext else {
+            return; // composite has no external input wire in this scene — nothing to check
+        };
+        let ext_wires = |h: &Harness| h.app.graph.edges().filter(|e| e.to.0 == cid).count();
+        let before = ext_wires(&h);
+        h.app.enter_composite(cid);
+        let gi = h
+            .app
+            .graph
+            .nodes()
+            .find(|(_, n)| n.node_type() == octans_core::GROUP_INPUT_TYPE)
+            .map(|(id, _)| id)
+            .unwrap();
+        // rename the gi port that backs the composite's fed input port
+        if h
+            .app
+            .graph
+            .node(gi)
+            .unwrap()
+            .outputs()
+            .iter()
+            .any(|p| p.name == old_port)
+        {
+            h.app.rename_group_port(gi.0, &old_port, "renamed_in");
+        }
+        h.app.pop_level();
+        assert_eq!(
+            ext_wires(&h),
+            before,
+            "external wire into the composite survives a group-port rename (migrated)"
         );
     }
 

@@ -151,6 +151,13 @@ pub enum EditAction {
         name: String,
         members: Vec<usize>,
     },
+    /// A composite added carrying its FULL `CompositeInfo` (unlike `AddComposite`, which only
+    /// stores two branches and so can't represent an N-case switch/strategy or its labels). Used
+    /// by composite duplication. Forward rebuilds it into its slot; undo tombstones it.
+    AddCompositeFull {
+        id: usize,
+        info: crate::CompositeInfo,
+    },
 }
 
 impl OctansApp {
@@ -569,6 +576,17 @@ impl OctansApp {
                     self.group_frames.push((name.clone(), members.clone()));
                 } else {
                     self.group_frames.retain(|(n, _)| n != name);
+                }
+            }
+            EditAction::AddCompositeFull { id, info } => {
+                if forward {
+                    // rebuild_composite_node re-inserts composite_branches + (strategy) the handle.
+                    self.rebuild_composite_node(*id, info);
+                } else {
+                    self.graph.remove_node(NodeId(*id));
+                    self.manual_pos.remove(id);
+                    self.strategies.retain(|(n, _)| n.0 != *id);
+                    self.composite_branches.remove(id);
                 }
             }
         }

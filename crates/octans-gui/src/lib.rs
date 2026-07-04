@@ -448,6 +448,9 @@ impl OctansApp {
         app.migrate_templates_to_group_io();
         // Composites claim their container size (demo scenes arrive with boxes visible).
         app.relayout();
+        // Pin the startup layout so later edits (cut a wire, delete a node) never re-flow the
+        // graph — only the demo scenes are auto-laid; everything after keeps its placement.
+        app.pin_positions();
         app
     }
 
@@ -799,6 +802,33 @@ impl OctansApp {
 
     /// Duplicate a node (same type + config), placed beside the original — Ctrl+D.
     pub fn duplicate_node(&mut self, id: NodeId) {
+        // Composites carry no serde config, so the factory path below can't rebuild them — route
+        // them through their CompositeInfo instead (one Compound: rebuild + placement).
+        if self.composite_branches.contains_key(&id.0) {
+            let mut made = None;
+            self.batched(|app| {
+                if let Some(nid) = app.duplicate_composite(id.0) {
+                    let pos = app.layout.rects[id.0].min + egui::vec2(28.0, 28.0);
+                    app.manual_pos.insert(nid.0, pos);
+                    app.push_edit(history::EditAction::MoveNode {
+                        id: nid.0,
+                        before: None,
+                        after: (pos.x, pos.y),
+                    });
+                    made = Some(nid);
+                }
+            });
+            match made {
+                Some(nid) => {
+                    self.relayout();
+                    self.sel_set.clear();
+                    self.sel_set.insert(nid.0);
+                    self.selected = Some(nid);
+                }
+                None => self.edit_error = Some("couldn't duplicate composite".into()),
+            }
+            return;
+        }
         let Some((type_id, cfg)) = self
             .graph
             .node(id)

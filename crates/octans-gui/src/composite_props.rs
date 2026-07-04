@@ -100,6 +100,60 @@ impl OctansApp {
         Some(dropped)
     }
 
+    /// Duplicate a placed composite (Map/Loop/Group/Switch/Strategy). Composites carry no serde
+    /// config, so the plain factory path fails ("no factory"); rebuild from the `CompositeInfo`
+    /// instead. PRIVATE zone bodies are cloned (the copy edits independently); named group
+    /// templates are shared (they're the reusable definition). Records one `AddCompositeFull`.
+    pub(crate) fn duplicate_composite(&mut self, id: usize) -> Option<NodeId> {
+        let src = self.composite_branches.get(&id)?.clone();
+        let mut branches = Vec::with_capacity(src.branches.len());
+        for b in &src.branches {
+            if self.private_bodies.contains(b) {
+                if let Some(spec) = self
+                    .templates
+                    .iter()
+                    .find(|(n, _)| n == b)
+                    .map(|(_, s)| s.clone())
+                {
+                    self.template_counter += 1;
+                    let name = format!("·zone{}", self.template_counter);
+                    self.templates.push((name.clone(), spec));
+                    self.private_bodies.insert(name.clone());
+                    branches.push(name);
+                } else {
+                    branches.push(b.clone());
+                }
+            } else {
+                branches.push(b.clone());
+            }
+        }
+        let info = CompositeInfo {
+            kind: src.kind,
+            branches,
+            count: src.count,
+            labels: src.labels,
+        };
+        let node: Box<dyn octans_core::Node> = match info.kind.as_str() {
+            "strategy" => {
+                let (node, handle) = self.build_strategy_n(&info.branches)?;
+                let nid = self.graph.add_boxed(node);
+                self.strategies.push((nid, handle));
+                self.composite_branches.insert(nid.0, info.clone());
+                self.push_edit(EditAction::AddCompositeFull { id: nid.0, info });
+                self.rebuild_after_edit();
+                return Some(nid);
+            }
+            "branch_switch" => self.build_branch_switch_n(&info.branches)?,
+            "bool_switch" => self.build_bool_switch_n(&info.branches)?,
+            kind => self.build_composite(kind, info.branches.first()?, info.count)?,
+        };
+        let nid = self.graph.add_boxed(node);
+        self.composite_branches.insert(nid.0, info.clone());
+        self.push_edit(EditAction::AddCompositeFull { id: nid.0, info });
+        self.rebuild_after_edit();
+        Some(nid)
+    }
+
     /// Apply an edited `CompositeInfo` to a placed composite, undoably.
     pub(crate) fn apply_composite_edit(&mut self, id: usize, after: CompositeInfo) {
         let Some(before) = self.composite_branches.get(&id).cloned() else {

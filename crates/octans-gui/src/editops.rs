@@ -297,8 +297,28 @@ impl OctansApp {
         // Build the nodes first (so we know their new ids), then the edges.
         let mut local_to_new: Vec<usize> = Vec::with_capacity(spec.nodes.len());
         let mut actions: Vec<EditAction> = Vec::new();
-        let base = self.last_cursor_world;
         let offsets = self.clipboard_layout.clone();
+        // Anti-stack: if the paste would land exactly on an existing node (e.g. Ctrl+V with the
+        // cursor still over the copied node), nudge it off so it's visibly separate — otherwise it
+        // looks like "nothing happened".
+        let mut base = self.last_cursor_world;
+        let first = offsets.first().copied().unwrap_or_default();
+        let occupied: Vec<eframe::egui::Pos2> = self
+            .view
+            .nodes
+            .iter()
+            .filter(|n| !n.dead)
+            .filter_map(|n| self.layout.rects.get(n.id.0).map(|r| r.min))
+            .collect();
+        let mut guard = 0;
+        while guard < 40
+            && occupied
+                .iter()
+                .any(|p| (*p - (base + first)).length() < 12.0)
+        {
+            base += eframe::egui::vec2(30.0, 30.0);
+            guard += 1;
+        }
         for (i, ns) in spec.nodes.iter().enumerate() {
             let Some(node) = self.node_registry.build(&ns.type_id, &ns.config) else {
                 self.edit_error = Some(format!("can't paste `{}` (no factory)", ns.type_id));
