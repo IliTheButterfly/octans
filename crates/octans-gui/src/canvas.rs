@@ -7,6 +7,10 @@ use eframe::egui::{self, pos2, Align2, Color32, CornerRadius, FontId, Pos2, Stro
 use octans_core::NodeId;
 use std::collections::{HashMap, HashSet};
 
+/// Sentinel port name for the grey "virtual" socket on Group I/O nodes — the empty trailing socket
+/// that, when wired, materialises a fresh port named after the other endpoint.
+pub(crate) const VIRTUAL_PORT: &str = "";
+
 /// The selector value that picks branch `i` of a composite, for the tab label. Integer branch
 /// switches show the index; boolean switches show false/true; loops/maps/strategies have no
 /// selector value (return `None`, so the tab shows just the branch name).
@@ -68,6 +72,11 @@ impl OctansApp {
         }
         if *sn == node && sp == port {
             return None; // never highlight the pin being dragged from
+        }
+        // A grey virtual group socket adapts to whatever it meets, so any opposite-side pin is a
+        // valid drop (either endpoint being virtual lights the other green).
+        if sp == VIRTUAL_PORT || port == VIRTUAL_PORT {
+            return Some(Color32::from_rgb(120, 230, 130));
         }
         let ok = if *src_is_output {
             self.graph.can_connect(*sn, sp, node, port).is_ok()
@@ -429,6 +438,23 @@ impl OctansApp {
                 out_pin.insert(
                     (vn.id.0, p.name.clone()),
                     cam.to_screen(pos2(r.right(), wy), origin),
+                );
+            }
+            // Grey virtual socket at the bottom of a Group I/O node (exposed side only): a Group
+            // Input gets a trailing output pin, a Group Output a trailing input pin. Wiring from/to
+            // it adds a new port (handled in the drag-stop resolution below).
+            if !collapsed && hide_inputs {
+                let wy = r.top() + self.pins_top(vn.id.0) + (vn.outputs.len() as f32 + 0.5) * PIN_ROW;
+                out_pin.insert(
+                    (vn.id.0, VIRTUAL_PORT.to_string()),
+                    cam.to_screen(pos2(r.right(), wy), origin),
+                );
+            }
+            if !collapsed && hide_outputs {
+                let wy = r.top() + self.pins_top(vn.id.0) + (vn.inputs.len() as f32 + 0.5) * PIN_ROW;
+                in_pin.insert(
+                    (vn.id.0, VIRTUAL_PORT.to_string()),
+                    cam.to_screen(pos2(r.left(), wy), origin),
                 );
             }
         }
@@ -1161,6 +1187,39 @@ impl OctansApp {
                 );
             }
 
+            // Grey virtual socket (Blender's empty trailing socket) — dragging a wire to/from it
+            // materialises a new port. Group Input: trailing OUTPUT; Group Output: trailing INPUT.
+            if !collapsed && (hide_inputs || hide_outputs) {
+                let grey = Color32::from_gray(120);
+                if hide_inputs {
+                    let wy =
+                        wr.top() + self.pins_top(vn.id.0) + (vn.outputs.len() as f32 + 0.5) * PIN_ROW;
+                    let pin = cam.to_screen(pos2(wr.right(), wy), origin);
+                    let hl = self.pin_highlight(vn.id, VIRTUAL_PORT, false);
+                    painter.circle_stroke(pin, 3.5 * zoom, Stroke::new(1.5 * zoom, grey));
+                    painter.text(
+                        cam.to_screen(pos2(wr.right() - 10.0, wy), origin),
+                        Align2::RIGHT_CENTER,
+                        "＋",
+                        pin_font.clone(),
+                        hl.unwrap_or(grey),
+                    );
+                } else {
+                    let wy =
+                        wr.top() + self.pins_top(vn.id.0) + (vn.inputs.len() as f32 + 0.5) * PIN_ROW;
+                    let pin = cam.to_screen(pos2(wr.left(), wy), origin);
+                    let hl = self.pin_highlight(vn.id, VIRTUAL_PORT, true);
+                    painter.circle_stroke(pin, 3.5 * zoom, Stroke::new(1.5 * zoom, grey));
+                    painter.text(
+                        cam.to_screen(pos2(wr.left() + 10.0, wy), origin),
+                        Align2::LEFT_CENTER,
+                        "＋",
+                        pin_font.clone(),
+                        hl.unwrap_or(grey),
+                    );
+                }
+            }
+
             // On-node value fields (Blender edits scalar values right on the node): render each
             // bool/int/float config param below the pins as an editable widget.
             if !collapsed && zoom >= 0.6 {
@@ -1888,7 +1947,11 @@ impl OctansApp {
             ));
         }
         if let Some((fnode, fport, tnode, tport)) = connect {
-            self.try_connect(fnode, &fport, tnode, &tport);
+            if fport == VIRTUAL_PORT || tport == VIRTUAL_PORT {
+                self.connect_via_virtual(fnode, &fport, tnode, &tport);
+            } else {
+                self.try_connect(fnode, &fport, tnode, &tport);
+            }
         }
         if let Some((tnode, tport)) = disconnect {
             self.disconnect_edit(tnode, &tport);

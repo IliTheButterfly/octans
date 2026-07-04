@@ -973,6 +973,24 @@ impl OctansApp {
                 // Reroutes render as a small Blender-style dot. Wide enough that the pins land at
                 // the left/right edges and the centre stays free to grab-and-move the node.
                 sizes.insert(id, (40.0, 18.0));
+            } else if vn.label == octans_core::GROUP_INPUT_TYPE
+                || vn.label == octans_core::GROUP_OUTPUT_TYPE
+            {
+                // Group I/O nodes get a trailing grey "virtual" socket (like Blender's empty
+                // socket): reserve one extra pin row below the exposed side so a wire dropped on
+                // it adds a new port named after the other endpoint.
+                let exposed = if vn.label == octans_core::GROUP_INPUT_TYPE {
+                    vn.outputs.len()
+                } else {
+                    vn.inputs.len()
+                };
+                sizes.insert(
+                    id,
+                    (
+                        layout::NODE_W,
+                        layout::TITLE_H + (exposed as f32 + 1.0) * layout::PIN_ROW + layout::PAD,
+                    ),
+                );
             } else if self.node_collapsed.contains(&id) {
                 sizes.insert(id, (layout::NODE_W, layout::TITLE_H + 6.0));
             } else {

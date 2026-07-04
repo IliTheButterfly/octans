@@ -920,6 +920,77 @@ mod tests {
         );
     }
 
+    #[test]
+    fn group_input_virtual_socket_adds_a_port_on_connect() {
+        let mut h = Harness::new(SceneKind::Blank);
+        h.app.add_blank_zone("group");
+        let cid = *h.app.composite_branches.keys().next().unwrap();
+        h.app.enter_composite(cid);
+        let gi = h
+            .app
+            .graph
+            .nodes()
+            .find(|(_, n)| n.node_type() == octans_core::GROUP_INPUT_TYPE)
+            .map(|(id, _)| id)
+            .unwrap();
+        let before = h.app.graph.node(gi).unwrap().outputs().len();
+        // An inner consumer with an input to drag the virtual socket onto.
+        let log = h.app.add_node_from_catalog("octans.diag.log").unwrap();
+        h.frame();
+        let from = h.out_pin(gi.0, before); // the grey virtual OUTPUT (one row below the last)
+        let to = h.in_pin(log.0, 0); // log's "value" input
+        h.drag(Primary, from, to);
+        let outs = h.app.graph.node(gi).unwrap().outputs();
+        assert_eq!(
+            outs.len(),
+            before + 1,
+            "wiring the grey socket materialised a new group input port"
+        );
+        let new_name = outs.last().unwrap().name.to_string();
+        assert!(
+            h.app
+                .graph
+                .edges()
+                .any(|e| e.from == gi && e.from_port == new_name && e.to == log),
+            "the new port is wired to the consumer it was dropped on"
+        );
+    }
+
+    #[test]
+    fn group_output_virtual_socket_adds_a_port_on_connect() {
+        let mut h = Harness::new(SceneKind::Blank);
+        h.app.add_blank_zone("group");
+        let cid = *h.app.composite_branches.keys().next().unwrap();
+        h.app.enter_composite(cid);
+        let go = h
+            .app
+            .graph
+            .nodes()
+            .find(|(_, n)| n.node_type() == octans_core::GROUP_OUTPUT_TYPE)
+            .map(|(id, _)| id)
+            .unwrap();
+        let before = h.app.graph.node(go).unwrap().inputs().len();
+        let val = h.app.add_node_from_catalog("octans.math.value").unwrap();
+        h.frame();
+        let from = h.out_pin(val.0, 0); // value's "value" output
+        let to = h.in_pin(go.0, before); // the grey virtual INPUT
+        h.drag(Primary, from, to);
+        let ins = h.app.graph.node(go).unwrap().inputs();
+        assert_eq!(
+            ins.len(),
+            before + 1,
+            "wiring the grey socket materialised a new group output port"
+        );
+        let new_name = ins.last().unwrap().name.to_string();
+        assert!(
+            h.app
+                .graph
+                .edges()
+                .any(|e| e.to == go && e.to_port == new_name && e.from == val),
+            "the source feeds the new group output port"
+        );
+    }
+
     /// Nested composites can't round-trip through a plain BodySpec yet, so placing one inside a
     /// body is REFUSED (rather than silently lost on exit). Documents the guard; flip to "survives"
     /// when nested composites become representable.

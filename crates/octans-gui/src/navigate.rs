@@ -459,6 +459,54 @@ impl OctansApp {
     }
 
     /// Add a port to a Group I/O node (a new zone input/output). No-op on empty / duplicate name.
+    /// A port name that doesn't collide with `node_id`'s existing Group I/O ports: `base`, else
+    /// `base.001`, `base.002`… (Blender's duplicate-suffix style). Empty `base` becomes `value`.
+    fn unique_group_port(&self, node_id: usize, base: &str) -> String {
+        let existing = self.group_io_ports(node_id);
+        let taken = |s: &str| existing.iter().any(|(n, _)| n == s);
+        let base = if base.trim().is_empty() { "value" } else { base };
+        if !taken(base) {
+            return base.to_string();
+        }
+        (1..)
+            .map(|i| format!("{base}.{i:03}"))
+            .find(|c| !taken(c))
+            .unwrap()
+    }
+
+    /// Complete a wire dropped on a Group I/O node's grey virtual socket: materialise a fresh port
+    /// (named after the OTHER endpoint, typed to match it), then wire it — Blender's "connect to
+    /// the empty socket to grow the interface". Returns whether a port was created.
+    pub(crate) fn connect_via_virtual(
+        &mut self,
+        from: NodeId,
+        from_port: &str,
+        to: NodeId,
+        to_port: &str,
+    ) -> bool {
+        if from_port == crate::canvas::VIRTUAL_PORT {
+            // Group Input's virtual OUTPUT → an inner input: new group input typed like the target.
+            let Some(ty) = self.port_type(to, to_port, true) else {
+                return false;
+            };
+            let name = self.unique_group_port(from.0, to_port);
+            self.add_group_port(from.0, &name, ty.id);
+            self.try_connect(from, &name, to, to_port);
+            true
+        } else if to_port == crate::canvas::VIRTUAL_PORT {
+            // An inner output → Group Output's virtual INPUT: new group output typed like the source.
+            let Some(ty) = self.port_type(from, from_port, false) else {
+                return false;
+            };
+            let name = self.unique_group_port(to.0, from_port);
+            self.add_group_port(to.0, &name, ty.id);
+            self.try_connect(from, from_port, to, &name);
+            true
+        } else {
+            false
+        }
+    }
+
     pub(crate) fn add_group_port(&mut self, node_id: usize, name: &str, type_id: &str) {
         let name = name.trim();
         let mut ports = self.group_io_ports(node_id);
