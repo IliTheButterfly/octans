@@ -354,6 +354,10 @@ pub struct OctansApp {
     pub(crate) box_sel: Option<egui::Pos2>,
     /// Copied subgraph (nodes + internal edges), for paste. Captured via `selection_spec`.
     pub(crate) clipboard: Option<BodySpec>,
+    /// World offsets of each clipboard node from the selection's top-left, in the SAME order as
+    /// `clipboard`'s nodes (sorted node ids). Lets paste reproduce the copied arrangement instead
+    /// of re-gridding it. Empty ⇒ fall back to a grid.
+    pub(crate) clipboard_layout: Vec<egui::Vec2>,
     /// Last add-menu / right-click world position — where paste drops the copied nodes.
     pub(crate) last_cursor_world: egui::Pos2,
     /// Counter for auto-naming annotation frames (Ctrl+J).
@@ -520,6 +524,7 @@ impl OctansApp {
             wire_grab: None,
             box_sel: None,
             clipboard: None,
+            clipboard_layout: Vec::new(),
             last_cursor_world: egui::pos2(60.0, 60.0),
             frame_counter: 0,
             node_collapsed: HashSet::new(),

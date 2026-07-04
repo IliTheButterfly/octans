@@ -198,16 +198,44 @@ impl OctansApp {
         self.selected = None;
     }
 
-    /// Copy the selected subgraph (nodes + internal edges) to the clipboard.
+    /// World offset of each node (in `selection_spec`'s sorted-id order) from the selection's
+    /// top-left corner — so paste can reproduce the copied arrangement.
+    pub(crate) fn selection_offsets(&self, ids: &[usize]) -> Vec<eframe::egui::Vec2> {
+        let mut sorted: Vec<usize> = ids.to_vec();
+        sorted.sort_unstable();
+        sorted.dedup();
+        let min = sorted
+            .iter()
+            .filter_map(|&i| self.layout.rects.get(i).map(|r| r.min))
+            .fold(None, |acc: Option<eframe::egui::Pos2>, p| {
+                Some(acc.map_or(p, |a| a.min(p)))
+            });
+        let Some(min) = min else { return Vec::new() };
+        sorted
+            .iter()
+            .map(|&i| {
+                self.layout
+                    .rects
+                    .get(i)
+                    .map(|r| r.min - min)
+                    .unwrap_or_default()
+            })
+            .collect()
+    }
+
+    /// Copy the selected subgraph (nodes + internal edges) to the clipboard, remembering each
+    /// node's relative position so paste keeps the arrangement.
     pub(crate) fn copy_selection(&mut self) {
         let ids = self.selection_ids();
         if ids.is_empty() {
             return;
         }
+        let offsets = self.selection_offsets(&ids);
         match self.selection_spec(&ids) {
             Some(spec) => {
                 let n = spec.nodes.len();
                 self.clipboard = Some(spec);
+                self.clipboard_layout = offsets;
                 self.io_status = Some(format!("copied {n} node(s)"));
             }
             None => {
@@ -227,7 +255,7 @@ impl OctansApp {
         let mut local_to_new: Vec<usize> = Vec::with_capacity(spec.nodes.len());
         let mut actions: Vec<EditAction> = Vec::new();
         let base = self.last_cursor_world;
-        // rough grid so pasted nodes don't stack exactly on the originals
+        let offsets = self.clipboard_layout.clone();
         for (i, ns) in spec.nodes.iter().enumerate() {
             let Some(node) = self.node_registry.build(&ns.type_id, &ns.config) else {
                 self.edit_error = Some(format!("can't paste `{}` (no factory)", ns.type_id));
@@ -235,8 +263,12 @@ impl OctansApp {
             };
             let id = self.graph.add_boxed(node);
             local_to_new.push(id.0);
+            // Keep the copied arrangement (offset from the selection's corner); fall back to a
+            // rough grid if we have no captured layout (e.g. an older/foreign clipboard).
             let pos = base
-                + eframe::egui::vec2((i as f32 % 3.0) * 190.0, (i as f32 / 3.0).floor() * 90.0);
+                + offsets.get(i).copied().unwrap_or_else(|| {
+                    eframe::egui::vec2((i as f32 % 3.0) * 190.0, (i as f32 / 3.0).floor() * 90.0)
+                });
             self.manual_pos.insert(id.0, pos);
             actions.push(EditAction::AddNode {
                 id: id.0,
@@ -306,8 +338,9 @@ impl OctansApp {
             }
             return;
         }
+        let offsets = self.selection_offsets(&ids);
         if let Some(spec) = self.selection_spec(&ids) {
-            // paste it offset from the originals
+            // paste it offset from the originals, preserving the arrangement
             let anchor = ids
                 .iter()
                 .filter_map(|&i| self.layout.rects.get(i).map(|r| r.min))
@@ -317,6 +350,7 @@ impl OctansApp {
                 .unwrap_or(self.last_cursor_world);
             self.last_cursor_world = anchor + eframe::egui::vec2(40.0, 40.0);
             self.clipboard = Some(spec);
+            self.clipboard_layout = offsets;
             self.paste_clipboard();
         }
     }
@@ -501,6 +535,28 @@ mod tests {
                 "paste undone in one step"
             );
         }
+    }
+
+    /// Paste reproduces the copied arrangement (relative offsets) rather than re-gridding.
+    #[test]
+    fn paste_preserves_relative_layout() {
+        let mut app = OctansApp::from_scene(SceneKind::Diagnostics);
+        app.manual_pos.insert(0, eframe::egui::pos2(0.0, 0.0));
+        app.manual_pos.insert(1, eframe::egui::pos2(0.0, 90.0));
+        app.relayout();
+        app.sel_set.insert(0);
+        app.sel_set.insert(1);
+        app.copy_selection();
+        let before = app.graph.node_count();
+        app.paste_clipboard();
+        // new nodes are appended in sorted order: new[0]←node0, new[1]←node1
+        let p0 = app.manual_pos[&before];
+        let p1 = app.manual_pos[&(before + 1)];
+        assert!(
+            ((p1 - p0) - eframe::egui::vec2(0.0, 90.0)).length() < 0.01,
+            "pasted pair keeps the 90px vertical offset (got {:?})",
+            p1 - p0
+        );
     }
 
     #[test]
