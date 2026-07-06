@@ -82,6 +82,31 @@ should create an `octans-gpu-*` Job; watch it:
 kubectl --context aether -n ili get jobs,pods -l app=octans-gpu-runner -w
 ```
 
+## When GPU CI runs (and how to trigger it on a PR)
+
+To keep the shared GPU free, `gpu.yml` does **not** claim a runner on every PR.
+It runs when:
+
+| Trigger | Runs the GPU job? |
+| --- | --- |
+| Manual **Run workflow** (`workflow_dispatch`) | always |
+| Push to `main` touching `crates/**`, `Cargo.*`, or `gpu.yml` | always |
+| Pull request | **only if the PR carries the `gpu-ci` label** |
+
+So the "GPU CI" status check appears on every PR but stays **skipped** (neutral,
+no runner, no GPU) unless you opt in. To exercise the self-hosted runner on a PR,
+add the label — the `labeled` event kicks the run off immediately:
+
+```bash
+gh pr edit <number> --add-label gpu-ci      # create the label once if missing:
+                                            # gh label create gpu-ci -c FBCA04 \
+                                            #   -d "Run self-hosted GPU CI on this PR"
+```
+
+Remove the label (or just don't add it) to skip GPU CI on routine PRs. When a
+real GPU-gated test suite exists, consider also auto-triggering on the relevant
+crate paths so those PRs never rely on someone remembering the label.
+
 ## Before first real GPU run — confirm the sharing mode
 
 `neon` has one shared GPU. Requesting `nvidia.com/gpu: 1` assumes the NVIDIA
