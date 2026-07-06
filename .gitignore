@@ -1,2 +1,6 @@
 /target
 **/*.rs.bk
+
+# Python bytecode (dispatcher tooling)
+__pycache__/
+*.pyc
