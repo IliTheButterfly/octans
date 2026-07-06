@@ -100,6 +100,8 @@ pub enum EditAction {
         elem_after: String,
         initial_before: Value,
         initial_after: Value,
+        depth_before: usize,
+        depth_after: usize,
         dropped_edges: Vec<EdgeRec>,
     },
     /// A template's body changed (a node inside a composite container was edited, or a zone was
@@ -134,6 +136,10 @@ pub enum EditAction {
         before: octans_core::BodySpec,
         after: octans_core::BodySpec,
         renames: Vec<(bool, String, String)>,
+        /// Parent-graph edges dropped because a boundary port was RETYPED or REMOVED (a rename is
+        /// migrated, not dropped). Undo restores them (the before-spec makes them fit again); redo
+        /// re-prunes. `(from, from_port, to, to_port)` on each composite using the template.
+        dropped_edges: Vec<EdgeRec>,
     },
     /// A composite (loop/switch/strategy/group/map) node was deleted. Forward tombstones it and
     /// drops its `composite_branches`/`strategies` bookkeeping; undo rebuilds it from `info`
@@ -144,6 +150,19 @@ pub enum EditAction {
         info: crate::CompositeInfo,
         edges: Vec<EdgeRec>,
         pos: Option<(f32, f32)>,
+    },
+    /// An annotation frame (Ctrl+J) created around a set of members. Forward adds it to
+    /// `group_frames`; undo removes it. Frames are view-only (no engine effect).
+    AddFrame {
+        name: String,
+        members: Vec<usize>,
+    },
+    /// A composite added carrying its FULL `CompositeInfo` (unlike `AddComposite`, which only
+    /// stores two branches and so can't represent an N-case switch/strategy or its labels). Used
+    /// by composite duplication. Forward rebuilds it into its slot; undo tombstones it.
+    AddCompositeFull {
+        id: usize,
+        info: crate::CompositeInfo,
     },
 }
 
@@ -160,13 +179,34 @@ impl OctansApp {
         self.catalog.make(type_id)
     }
 
-    /// Record a fresh edit: pushes onto the undo stack and invalidates the redo stack.
+    /// Record a fresh edit: pushes onto the undo stack and invalidates the redo stack. While a
+    /// [`batched`](Self::batched) block is open, the edit is buffered into it instead (so the whole
+    /// block collapses to one `Compound` undo).
     pub(crate) fn push_edit(&mut self, a: EditAction) {
+        if let Some(batch) = self.edit_batch.as_mut() {
+            batch.push(a);
+            return;
+        }
         self.undo_stack.push(a);
         if self.undo_stack.len() > 200 {
             self.undo_stack.remove(0);
         }
         self.redo_stack.clear();
+    }
+
+    /// Run `f`, coalescing every edit it records into a single `Compound` undo step. Nesting is
+    /// supported (an inner batch flattens into the outer one). A no-op batch records nothing.
+    pub(crate) fn batched(&mut self, f: impl FnOnce(&mut Self)) {
+        let outer = self.edit_batch.take();
+        self.edit_batch = Some(Vec::new());
+        f(self);
+        let batch = self.edit_batch.take().unwrap_or_default();
+        self.edit_batch = outer;
+        match batch.len() {
+            0 => {}
+            1 => self.push_edit(batch.into_iter().next().unwrap()),
+            _ => self.push_edit(EditAction::Compound(batch)),
+        }
     }
 
     pub fn undo(&mut self) {
@@ -369,8 +409,10 @@ impl OctansApp {
                         .deserializer(elem_static)
                         .and_then(|de| de(initial))
                     {
+                        // Feedback created via the palette is z⁻¹; z⁻ⁿ depth changes go through
+                        // FeedbackEdit, not this add/remove action.
                         self.graph
-                            .restore_feedback(NodeId(*reader), NodeId(*writer), ty, v);
+                            .restore_feedback(NodeId(*reader), NodeId(*writer), ty, v, 1);
                     }
                 } else {
                     self.graph.remove_feedback(NodeId(*reader));
@@ -397,16 +439,19 @@ impl OctansApp {
                 elem_after,
                 initial_before,
                 initial_after,
+                depth_before,
+                depth_after,
                 dropped_edges,
             } => {
-                let (elem, initial_json) = if forward {
-                    (elem_after, initial_after)
+                let (elem, initial_json, depth) = if forward {
+                    (elem_after, initial_after, *depth_after)
                 } else {
-                    (elem_before, initial_before)
+                    (elem_before, initial_before, *depth_before)
                 };
                 let init = (!initial_json.is_null()).then_some(initial_json.clone());
                 if let Some((elem_static, val)) = self.feedback_value(elem, init.as_ref()) {
-                    let _ = self.swap_feedback(NodeId(*reader), NodeId(*writer), elem_static, val);
+                    let _ =
+                        self.swap_feedback(NodeId(*reader), NodeId(*writer), elem_static, val, depth);
                     if !forward {
                         for (f, fp, t, tp) in dropped_edges {
                             let _ = self.graph.connect(NodeId(*f), fp, NodeId(*t), tp);
@@ -490,6 +535,7 @@ impl OctansApp {
                 before,
                 after,
                 renames,
+                dropped_edges,
             } => {
                 let spec = if forward { after } else { before };
                 if let Some(slot) = self.templates.iter_mut().find(|(n, _)| n == name) {
@@ -506,12 +552,25 @@ impl OctansApp {
                     .filter(|(_, i)| i.branches.iter().any(|b| b == name))
                     .map(|(id, _)| *id)
                     .collect();
-                for cid in ids {
+                for cid in &ids {
                     for (is_input, old, new) in renames {
                         let (from, to) = if forward { (old, new) } else { (new, old) };
-                        self.migrate_composite_edge(cid, *is_input, from, to);
+                        self.migrate_composite_edge(*cid, *is_input, from, to);
                     }
                 }
+                if forward {
+                    // Redo: a retyped/removed boundary orphans its wires again — drop them.
+                    for cid in &ids {
+                        let _ = self.graph.prune_orphan_edges(NodeId(*cid));
+                    }
+                } else {
+                    // Undo: the before-spec makes the retyped/removed ports fit again — restore
+                    // the wires that were dropped when the interface changed.
+                    for (f, fp, t, tp) in dropped_edges {
+                        let _ = self.graph.connect(NodeId(*f), fp, NodeId(*t), tp);
+                    }
+                }
+                self.recompile();
             }
             EditAction::DeleteComposite {
                 id,
@@ -535,6 +594,24 @@ impl OctansApp {
                             self.manual_pos.insert(*id, egui::pos2(*x, *y));
                         }
                     }
+                }
+            }
+            EditAction::AddFrame { name, members } => {
+                if forward {
+                    self.group_frames.push((name.clone(), members.clone()));
+                } else {
+                    self.group_frames.retain(|(n, _)| n != name);
+                }
+            }
+            EditAction::AddCompositeFull { id, info } => {
+                if forward {
+                    // rebuild_composite_node re-inserts composite_branches + (strategy) the handle.
+                    self.rebuild_composite_node(*id, info);
+                } else {
+                    self.graph.remove_node(NodeId(*id));
+                    self.manual_pos.remove(id);
+                    self.strategies.retain(|(n, _)| n.0 != *id);
+                    self.composite_branches.remove(id);
                 }
             }
         }
@@ -606,6 +683,18 @@ impl OctansApp {
         });
         self.rebuild_after_edit();
         Some(id)
+    }
+
+    /// Add a catalog node with ONE enum field preset (the smart-add "Math (sin)" path). Merges the
+    /// override onto the type's FULL default config (from the catalog sample) — never a partial
+    /// config, which would panic the serde factory on a missing sibling field.
+    pub fn add_node_preset(&mut self, type_id: &str, field: &str, option: &str) -> Option<NodeId> {
+        let mut config = self.catalog.make(type_id)?.to_json();
+        config.as_object_mut()?.insert(
+            field.to_string(),
+            Value::String(option.to_string()),
+        );
+        self.add_node_with_config(type_id, config)
     }
 
     /// Disconnect every feeder of an input port, recording the edit (the canvas's right-click).
@@ -720,7 +809,9 @@ mod tests {
 
         app.delete_node(thr);
         assert_eq!(app.graph.node(thr).unwrap().node_type(), TOMBSTONE_TYPE);
-        assert!(app.compile_error.is_some(), "blobcount lost its feeder");
+        // blobcount lost its feeder but the graph still compiles — it just skips at runtime (an
+        // unconnected required input is a warning, not a fatal error).
+        assert!(app.compile_error.is_none(), "graph still compiles");
 
         app.undo();
         assert_eq!(

@@ -31,9 +31,14 @@ pub struct VecConst<T> {
     pub items: Vec<T>,
 }
 
-impl<T: RegisteredType + Clone> Node for VecConst<T> {
+impl<T: RegisteredType + Clone + Serialize + serde::de::DeserializeOwned> Node for VecConst<T> {
     fn node_type(&self) -> &'static str {
         "octans.std.vec_const"
+    }
+    fn to_json(&self) -> serde_json::Value {
+        // `{ elem, items }` — the element type id + the serialized constant items, so it
+        // round-trips through save/load (rebuilt via `vec_const_dyn`).
+        serde_json::json!({ "elem": T::ID, "items": self.items })
     }
     fn inputs(&self) -> Vec<PortSpec> {
         Vec::new()
@@ -52,6 +57,33 @@ impl<T: RegisteredType + Clone> Node for VecConst<T> {
             "items",
             Value::vector(self.items.iter().cloned().map(Value::new).collect()),
         );
+    }
+}
+
+/// Rebuild a `VecConst<T>` from its `{ elem, items }` config, dispatching the runtime element id
+/// to the compile-time type (the runtime-string → type gap, like `log_dyn`). Covers the primitive
+/// scalars plus the tracking types used by scenes; `None` for anything else.
+pub fn vec_const_dyn(elem: &str, items: &serde_json::Value) -> Option<Box<dyn Node>> {
+    macro_rules! mk {
+        ($t:ty) => {{
+            let items: Vec<$t> = serde_json::from_value(items.clone()).ok()?;
+            Some(Box::new(VecConst { items }) as Box<dyn Node>)
+        }};
+    }
+    match elem {
+        "octans.bool" => mk!(bool),
+        "octans.i32" => mk!(i32),
+        "octans.i64" => mk!(i64),
+        "octans.u8" => mk!(u8),
+        "octans.u16" => mk!(u16),
+        "octans.u32" => mk!(u32),
+        "octans.u64" => mk!(u64),
+        "octans.f32" => mk!(f32),
+        "octans.f64" => mk!(f64),
+        "octans.track.pt3" => mk!(crate::Pt3),
+        "octans.track.px" => mk!(crate::Px),
+        "octans.track.proj" => mk!(crate::Proj),
+        _ => None,
     }
 }
 
@@ -92,6 +124,13 @@ pub fn register_node_types(reg: &mut Registry) {
 /// Register deserialization factories for the serde-able standard nodes, so a `GraphSpec` can be
 /// rebuilt into a live graph.
 pub fn register_std_factories(reg: &mut NodeRegistry) {
+    // VecConst is generic → a dispatch factory on the `elem` id (not register_serde).
+    reg.register("octans.std.vec_const", |cfg| {
+        let elem = cfg.get("elem").and_then(|v| v.as_str()).unwrap_or("octans.f64");
+        let items = cfg.get("items").cloned().unwrap_or_else(|| serde_json::json!([]));
+        vec_const_dyn(elem, &items)
+            .unwrap_or_else(|| Box::new(VecConst::<f64> { items: Vec::new() }))
+    });
     reg.register_serde::<SyntheticCamera>("octans.std.synthetic_camera");
     reg.register_serde::<Threshold>("octans.std.threshold");
     reg.register_serde::<BlobCount>("octans.std.blob_count");

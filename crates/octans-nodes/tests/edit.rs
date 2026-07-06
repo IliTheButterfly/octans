@@ -26,11 +26,9 @@ fn can_connect_validates_without_mutating_and_disconnect_removes() {
     g.connect(cam, "frame", thr, "image").unwrap();
     assert_eq!(g.disconnect_input(thr, "image"), 1, "removes the one edge");
     assert_eq!(g.disconnect_input(thr, "image"), 0, "idempotent");
-    // After disconnect the required input is unwired again.
-    assert!(matches!(
-        Mira::compile(&g),
-        Err(CompileError::UnconnectedInput { .. })
-    ));
+    // After disconnect the required input is unwired again — no longer a compile error; the node
+    // just skips at runtime (a floating/WIP node must not break the whole graph).
+    assert!(Mira::compile(&g).is_ok());
 }
 
 #[test]
@@ -114,11 +112,8 @@ fn remove_node_tombstones_and_keeps_other_ids_stable() {
     assert_eq!(g.node(blob).unwrap().node_type(), "octans.std.blob_count");
     assert_eq!(g.node_count(), 3, "the slot is retained, not removed");
 
-    // blob's `mask` lost its feeder → won't compile until rewired; rewiring fixes it.
-    assert!(matches!(
-        Mira::compile(&g),
-        Err(CompileError::UnconnectedInput { .. })
-    ));
+    // blob's `mask` lost its feeder → still compiles (blob just skips), and rewiring restores it.
+    assert!(Mira::compile(&g).is_ok());
     g.connect(cam, "frame", blob, "mask").unwrap();
     assert!(Mira::compile(&g).is_ok());
 }
@@ -135,11 +130,12 @@ fn socket_values_feed_unconnected_inputs_and_round_trip() {
     let blob = g.add(BlobCount);
     g.connect(thr, "mask", blob, "mask").unwrap();
 
-    // Unwired `image` → normally UnconnectedInput; a socket value satisfies it.
-    assert!(matches!(
-        Mira::compile(&g),
-        Err(CompileError::UnconnectedInput { .. })
-    ));
+    // Unwired `image` → thr just SKIPS (no longer a compile error); a socket value makes it run.
+    let mut e0 = Mira::compile(&g).expect("compiles even with an unwired required input");
+    assert!(
+        e0.run_tick(&g).skipped.contains(&thr),
+        "without a value, the threshold skips"
+    );
     let img = Image {
         w: 4,
         h: 4,

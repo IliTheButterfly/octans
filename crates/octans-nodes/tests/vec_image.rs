@@ -14,9 +14,11 @@ fn vec_graph(op: &str, a: [f64; 3], b: [f64; 3], s: f64) -> [f64; 3] {
         g.add(PtSource(b)),
         g.add(FloatValue { value: s }),
     );
-    g.connect(va, "out", m, "a").unwrap();
-    g.connect(vb, "out", m, "b").unwrap();
-    g.connect(vs, "value", m, "s").unwrap();
+    // VectorMath now exposes only the ports its op uses (e.g. `cross` has no `s`, `normalize` no
+    // `b`), so connect what exists and ignore the rest — unfed ports fall back to their defaults.
+    let _ = g.connect(va, "out", m, "a");
+    let _ = g.connect(vb, "out", m, "b");
+    let _ = g.connect(vs, "value", m, "s");
     let mut e = Mira::compile(&g).unwrap();
     e.run_tick(&g)
         .output(m, "vector")
@@ -79,6 +81,26 @@ fn combine_separate_round_trip_and_reduce() {
         Some(&13.0),
         "|(3,4,12)| = 13"
     );
+}
+
+#[test]
+fn typed_value_nodes_emit_and_clamp() {
+    let mut reg = Registry::new();
+    register_primitives(&mut reg);
+    let mut g = Graph::new(reg);
+    let u8n = g.add(U8Value { value: 300 }); // over-range → clamps to 255
+    let u32n = g.add(U32Value { value: 70000 });
+    let i32n = g.add(I32Value { value: -5 });
+    let f32n = g.add(F32Value { value: 1.5 });
+    let mut e = Mira::compile(&g).unwrap();
+    let t = e.run_tick(&g);
+    assert_eq!(t.output(u8n, "value").unwrap().downcast_ref::<u8>(), Some(&255));
+    assert_eq!(
+        t.output(u32n, "value").unwrap().downcast_ref::<u32>(),
+        Some(&70000)
+    );
+    assert_eq!(t.output(i32n, "value").unwrap().downcast_ref::<i32>(), Some(&-5));
+    assert_eq!(t.output(f32n, "value").unwrap().downcast_ref::<f32>(), Some(&1.5));
 }
 
 #[test]

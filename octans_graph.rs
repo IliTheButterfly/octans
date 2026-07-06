@@ -7,14 +7,75 @@ pub fn build(
     let mut g = ::octans_core::Graph::new(registry);
     let n0 = g.add_boxed(
         factories
-            .build("octans.core.loop_index", &::serde_json::from_str("{}").unwrap())
-            .ok_or_else(|| ::octans_core::BuildError::UnknownNodeType("octans.core.loop_index".to_string()))?,
+            .build("octans.math.value", &::serde_json::from_str("{\"value\":1.0}").unwrap())
+            .ok_or_else(|| ::octans_core::BuildError::UnknownNodeType("octans.math.value".to_string()))?,
     );
     let n1 = g.add_boxed(
+        factories
+            .build("octans.math.value", &::serde_json::from_str("{\"value\":1.0}").unwrap())
+            .ok_or_else(|| ::octans_core::BuildError::UnknownNodeType("octans.math.value".to_string()))?,
+    );
+    let n2 = g.add_boxed(
+        factories
+            .build("octans.core.loop", &::serde_json::from_str("null").unwrap())
+            .ok_or_else(|| ::octans_core::BuildError::UnknownNodeType("octans.core.loop".to_string()))?,
+    );
+    let n3 = g.add_boxed(
+        factories
+            .build("octans.math.value", &::serde_json::from_str("{\"value\":0.0}").unwrap())
+            .ok_or_else(|| ::octans_core::BuildError::UnknownNodeType("octans.math.value".to_string()))?,
+    );
+    let n4 = g.add_boxed(
+        factories
+            .build("octans.core.loop", &::serde_json::from_str("null").unwrap())
+            .ok_or_else(|| ::octans_core::BuildError::UnknownNodeType("octans.core.loop".to_string()))?,
+    );
+    let n5 = g.add_boxed(
         factories
             .build("octans.math.math", &::serde_json::from_str("{\"op\":\"add\"}").unwrap())
             .ok_or_else(|| ::octans_core::BuildError::UnknownNodeType("octans.math.math".to_string()))?,
     );
-    g.connect(n0, "value", n1, "b").map_err(::octans_core::BuildError::Connect)?;
+    let n6 = g.add_boxed(
+        factories
+            .build("octans.math.math", &::serde_json::from_str("{\"op\":\"add\"}").unwrap())
+            .ok_or_else(|| ::octans_core::BuildError::UnknownNodeType("octans.math.math".to_string()))?,
+    );
+    let n7 = g.add_boxed(
+        factories
+            .build("octans.math.math", &::serde_json::from_str("{\"op\":\"add\"}").unwrap())
+            .ok_or_else(|| ::octans_core::BuildError::UnknownNodeType("octans.math.math".to_string()))?,
+    );
+    let n8 = g.add_boxed(
+        factories
+            .build("octans.core.portal_read", &::serde_json::from_str("null").unwrap())
+            .ok_or_else(|| ::octans_core::BuildError::UnknownNodeType("octans.core.portal_read".to_string()))?,
+    );
+    let n9 = g.add_boxed(
+        factories
+            .build("octans.core.portal_write", &::serde_json::from_str("null").unwrap())
+            .ok_or_else(|| ::octans_core::BuildError::UnknownNodeType("octans.core.portal_write".to_string()))?,
+    );
+    let n10 = g.add_boxed(
+        factories
+            .build("octans.math.math", &::serde_json::from_str("{\"op\":\"add\"}").unwrap())
+            .ok_or_else(|| ::octans_core::BuildError::UnknownNodeType("octans.math.math".to_string()))?,
+    );
+    let n11 = g.add_boxed(
+        factories
+            .build("octans.diag.log_fmt", &::serde_json::from_str("{\"args\":[{\"elem\":\"octans.f64\",\"name\":\"s\"},{\"elem\":\"octans.f64\",\"name\":\"x\"},{\"elem\":\"octans.f64\",\"name\":\"c\"}],\"level\":\"info\",\"source\":\"loops\",\"template\":\"fib={{s}}  Σidx={{x}}  counter={{c}}\"}").unwrap())
+            .ok_or_else(|| ::octans_core::BuildError::UnknownNodeType("octans.diag.log_fmt".to_string()))?,
+    );
+    g.connect(n0, "value", n2, "a").map_err(::octans_core::BuildError::Connect)?;
+    g.connect(n1, "value", n2, "b").map_err(::octans_core::BuildError::Connect)?;
+    g.connect(n3, "value", n4, "acc").map_err(::octans_core::BuildError::Connect)?;
+    g.connect(n5, "value", n7, "a").map_err(::octans_core::BuildError::Connect)?;
+    g.connect(n6, "value", n7, "b").map_err(::octans_core::BuildError::Connect)?;
+    g.connect(n0, "value", n5, "a").map_err(::octans_core::BuildError::Connect)?;
+    g.connect(n1, "value", n6, "a").map_err(::octans_core::BuildError::Connect)?;
+    g.connect(n8, "value", n10, "a").map_err(::octans_core::BuildError::Connect)?;
+    g.connect(n10, "value", n9, "value").map_err(::octans_core::BuildError::Connect)?;
+    g.connect(n2, "s", n11, "s").map_err(::octans_core::BuildError::Connect)?;
+    g.connect(n4, "acc_out", n11, "x").map_err(::octans_core::BuildError::Connect)?;
+    g.connect(n8, "value", n11, "c").map_err(::octans_core::BuildError::Connect)?;
     Ok(g)
 }

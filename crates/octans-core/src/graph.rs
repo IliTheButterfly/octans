@@ -283,7 +283,18 @@ impl Graph {
     /// Unlike raw portals, these pairs are recorded — introspectable ([`feedbacks`](Graph::feedbacks))
     /// and serialized through `GraphSpec` (when the element type has registered serde).
     pub fn add_feedback(&mut self, elem: TypeSpec, initial: Value) -> (NodeId, NodeId) {
-        let portal = self.add_portal(elem.clone(), initial.clone());
+        self.add_feedback_n(elem, initial, 1)
+    }
+
+    /// Like [`add_feedback`] but with a z⁻ⁿ delay (`depth` ticks; clamped to ≥ 1).
+    pub fn add_feedback_n(
+        &mut self,
+        elem: TypeSpec,
+        initial: Value,
+        depth: usize,
+    ) -> (NodeId, NodeId) {
+        let portal = Portal::with_depth(elem.clone(), initial.clone(), depth);
+        self.portals.push(portal.clone());
         let reader = self.add(portal.reader("value"));
         let writer = self.add(portal.writer("value"));
         self.feedback_recs.push(FeedbackRec {
@@ -303,11 +314,12 @@ impl Graph {
         writer: NodeId,
         elem: TypeSpec,
         initial: Value,
+        depth: usize,
     ) {
         if reader.0 >= self.nodes.len() || writer.0 >= self.nodes.len() {
             return;
         }
-        let portal = Portal::new(elem.clone(), initial.clone());
+        let portal = Portal::with_depth(elem.clone(), initial.clone(), depth);
         self.portals.push(portal.clone());
         self.replace_node(reader, Box::new(portal.reader("value")));
         self.replace_node(writer, Box::new(portal.writer("value")));
@@ -334,6 +346,14 @@ impl Graph {
         Some((NodeId(rec.reader), NodeId(rec.writer)))
     }
 
+    /// The z⁻ⁿ delay depth of the feedback pair containing `node`, if any.
+    pub fn feedback_depth(&self, node: NodeId) -> Option<usize> {
+        self.feedback_recs
+            .iter()
+            .find(|r| r.reader == node.0 || r.writer == node.0)
+            .map(|r| r.portal.depth())
+    }
+
     /// The feedback pair containing `node` (either end), if any.
     pub fn feedback_of(&self, node: NodeId) -> Option<(NodeId, NodeId)> {
         self.feedback_recs
@@ -355,6 +375,25 @@ impl Graph {
         self.feedback_recs
             .iter()
             .map(|r| (NodeId(r.reader), NodeId(r.writer), &r.ty))
+    }
+
+    /// Feedback pairs in serializable form (reader/writer node indices + element + initial), for
+    /// capturing a group/loop BODY that contains portals. Mirrors `to_spec`'s portal capture;
+    /// pairs whose element type has no serializer are skipped.
+    pub fn feedback_specs(&self) -> Vec<crate::serial::PortalSpec> {
+        self.feedback_recs
+            .iter()
+            .filter_map(|r| {
+                let initial = self.registry.serializer(r.ty.id)?(&r.initial)?;
+                Some(crate::serial::PortalSpec {
+                    reader: r.reader,
+                    writer: r.writer,
+                    elem: r.ty.id.to_string(),
+                    initial,
+                    depth: r.portal.depth(),
+                })
+            })
+            .collect()
     }
 
     /// Set a per-instance value for an (unconnected) input port — the editor's "type into the

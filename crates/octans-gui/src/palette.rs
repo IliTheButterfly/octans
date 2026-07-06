@@ -140,8 +140,15 @@ impl OctansApp {
 
         // Apply adds after the window closure (avoids borrowing self.graph while iterating
         // self.catalog). Append-only — safe w.r.t. NodeId indices — recorded + recompiled.
+        // Palette adds have no cursor, so drop the new node in the current view (not the graph
+        // origin). One undo step (AddNode + placement) via `batched`.
         if let Some(type_id) = to_add {
-            self.add_node_from_catalog(type_id);
+            self.batched(|app| {
+                if let Some(id) = app.add_node_from_catalog(type_id) {
+                    app.place_in_view(id);
+                }
+            });
+            self.relayout();
         }
         if let Some(type_id) = structural {
             match type_id {
@@ -156,7 +163,12 @@ impl OctansApp {
                         "elem": self.palette_elem,
                         "arity": self.palette_arity,
                     });
-                    self.add_node_with_config(type_id, cfg);
+                    self.batched(|app| {
+                        if let Some(id) = app.add_node_with_config(type_id, cfg) {
+                            app.place_in_view(id);
+                        }
+                    });
+                    self.relayout();
                 }
             }
         }

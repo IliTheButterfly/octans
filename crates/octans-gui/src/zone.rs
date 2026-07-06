@@ -83,7 +83,7 @@ impl OctansApp {
         if let Err(e) = octans_core::GroupTemplate::from_spec(
             name,
             after.clone(),
-            self.node_registry.clone(),
+            self.lowering_factories(),
             self.graph.registry(),
         ) {
             self.edit_error = Some(format!("template edit failed: {e:?}"));

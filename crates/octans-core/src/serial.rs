@@ -47,6 +47,14 @@ pub struct PortalSpec {
     pub writer: usize,
     pub elem: String,
     pub initial: serde_json::Value,
+    /// Delay depth `n` in z⁻ⁿ (a read yields the value written `n` ticks ago). Defaults to 1 so
+    /// older saves (which had only z⁻¹) still load.
+    #[serde(default = "portal_depth_default")]
+    pub depth: usize,
+}
+
+fn portal_depth_default() -> usize {
+    1
 }
 
 /// The serializable form of a graph.
@@ -81,6 +89,11 @@ pub struct BodySpec {
     /// Per-instance socket values on body-internal ports (same shape as `GraphSpec.defaults`).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub defaults: Vec<DefaultSpec>,
+    /// Feedback (z⁻¹) portals INSIDE the body — reader/writer node indices + element type. Without
+    /// this a portal placed in a group/loop body is lost on capture (its reader/writer have no
+    /// factory), wiping the body on the next rebuild.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub portals: Vec<PortalSpec>,
 }
 
 type Factory = Box<dyn Fn(&serde_json::Value) -> Box<dyn Node> + Send + Sync>;
@@ -187,6 +200,7 @@ impl Graph {
                     writer: r.writer,
                     elem: r.ty.id.to_string(),
                     initial,
+                    depth: r.portal.depth(),
                 })
             })
             .collect();
@@ -220,7 +234,7 @@ impl GraphSpec {
                 .deserializer(elem)
                 .and_then(|de| de(&ps.initial))
                 .ok_or_else(|| BuildError::UnknownNodeType(format!("portal<{}>", ps.elem)))?;
-            let portal = crate::portal::Portal::new(ty.clone(), initial.clone());
+            let portal = crate::portal::Portal::with_depth(ty.clone(), initial.clone(), ps.depth);
             roles.insert(ps.reader, (k, true));
             roles.insert(ps.writer, (k, false));
             rebuilt.push((portal, ty, initial));

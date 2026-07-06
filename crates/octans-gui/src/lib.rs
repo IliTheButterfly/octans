@@ -23,7 +23,10 @@ pub mod profiler;
 pub mod pyxis;
 pub mod scene;
 pub mod schedule;
+pub mod screenshot;
 pub mod templates;
+#[cfg(test)]
+pub(crate) mod testkit;
 pub mod theme;
 pub mod viewport;
 pub mod zone;
@@ -75,6 +78,16 @@ impl CompositeInfo {
             .map(|s| s.as_str())
             .unwrap_or("")
     }
+}
+
+/// A composite node captured for the clipboard: which flat-`BodySpec` slot it occupies, its
+/// `CompositeInfo`, and the private (zone) body specs it references — carried along so paste can
+/// re-register them fresh and rebuild the closure-backed node the flat spec can't express.
+#[derive(Clone, serde::Serialize, serde::Deserialize)]
+pub struct ClipComposite {
+    pub local: usize,
+    pub info: CompositeInfo,
+    pub bodies: Vec<(String, BodySpec)>,
 }
 
 /// Which tab the right side panel (the Blender-style properties region) shows.
@@ -308,6 +321,9 @@ pub struct OctansApp {
     /// The Shift+A / right-click add-menu: `(screen pos, world pos)` where it opened.
     pub(crate) add_menu_at: Option<(egui::Pos2, egui::Pos2)>,
     pub(crate) add_menu_filter: String,
+    /// Right-click on a wire opens a small context menu: `(screen pos, world pos, from, from_port,
+    /// to, to_port)`. Blender's link menu (Insert Reroute / Delete Link).
+    pub(crate) wire_menu: Option<(egui::Pos2, egui::Pos2, usize, String, usize, String)>,
     /// Draft name/type for the "add port" row of the Group I/O editor.
     pub(crate) new_port_name: String,
     pub(crate) new_port_type: String,
@@ -353,6 +369,15 @@ pub struct OctansApp {
     pub(crate) box_sel: Option<egui::Pos2>,
     /// Copied subgraph (nodes + internal edges), for paste. Captured via `selection_spec`.
     pub(crate) clipboard: Option<BodySpec>,
+    /// World offsets of each clipboard node from the selection's top-left, in the SAME order as
+    /// `clipboard`'s nodes (sorted node ids). Lets paste reproduce the copied arrangement instead
+    /// of re-gridding it. Empty ⇒ fall back to a grid.
+    pub(crate) clipboard_layout: Vec<egui::Vec2>,
+    /// Composite nodes in the clipboard selection, keyed by their index into `clipboard.nodes`.
+    /// A composite's `to_json` is null (it carries a closure, not serde config), so paste can't
+    /// rebuild it from the flat `BodySpec` — it rebuilds from the captured `CompositeInfo` + the
+    /// private body specs the composite references (re-registered fresh, like duplicate).
+    pub(crate) clipboard_composites: Vec<ClipComposite>,
     /// Last add-menu / right-click world position — where paste drops the copied nodes.
     pub(crate) last_cursor_world: egui::Pos2,
     /// Counter for auto-naming annotation frames (Ctrl+J).
@@ -365,6 +390,8 @@ pub struct OctansApp {
     pub(crate) cut_stroke: Vec<egui::Pos2>,
     /// Whether the Blender theme has been installed (once, on first frame).
     pub(crate) themed: bool,
+    /// Dev/CI screenshot capture state (from `OCTANS_SCREENSHOT`); `None` in normal use.
+    pub(crate) screenshot: Option<screenshot::Screenshot>,
     /// Per-node header color override (Blender's node color tags), by id → sRGB.
     pub(crate) node_colors: HashMap<usize, [u8; 3]>,
     /// Custom display labels per node (rename), by id.
@@ -372,6 +399,43 @@ pub struct OctansApp {
     /// The find/select query (Ctrl+F); highlights matching nodes.
     pub(crate) find_query: String,
     pub(crate) show_find: bool,
+    /// When `Some`, every recorded edit is buffered here instead of the undo stack, so a
+    /// multi-step operation (multi-delete, make-links) collapses to ONE `Compound` undo. Managed
+    /// by `batched` — never set directly.
+    pub(crate) edit_batch: Option<Vec<history::EditAction>>,
+    /// Box-select armed by the B key: the next canvas drag rubber-band-selects (replace) instead
+    /// of panning, even without Shift held. Cleared once consumed or on Esc.
+    pub(crate) box_arm: bool,
+    /// Knife armed by the K key: the next left-drag lays a cut stroke (severing crossed wires)
+    /// instead of panning — an alternative to the Ctrl+RMB gesture. Cleared on cut or Esc.
+    pub(crate) knife_arm: bool,
+    /// The in-flight box-select clears the selection first (B-armed replace) vs. extends it (Shift).
+    pub(crate) box_replace: bool,
+    /// Keyboard grab/move in progress (Blender's G): selection follows the cursor until a click
+    /// commits or Esc/RMB cancels; X/Y locks the axis.
+    pub(crate) move_mode: Option<MoveMode>,
+    /// Inline node rename in progress (F2): `(node id, draft text)`.
+    pub(crate) rename_active: Option<(usize, String)>,
+    /// The source of an in-progress wire drag: `(node, port, is_output)`. Drives live
+    /// compatible-socket highlighting (Blender greys the sockets you can't drop on). Set when a
+    /// pin drag starts, cleared when it stops.
+    pub(crate) drag_src: Option<(NodeId, String, bool)>,
+    /// Node Wrangler "lazy connect": the source node of an Alt+RMB drag. On release over another
+    /// node their first type-compatible ports auto-wire (no need to aim at the sockets).
+    pub(crate) lazy_connect: Option<usize>,
+}
+
+/// A moving node during a grab: `(id, its manual_pos before the grab, its start top-left)`.
+pub(crate) type GrabMember = (usize, Option<(f32, f32)>, egui::Pos2);
+
+/// A keyboard grab (G): the moving nodes and their start state so an Esc can restore them.
+pub(crate) struct MoveMode {
+    /// Cursor world position when the grab began.
+    pub origin: egui::Pos2,
+    /// Each moving node + its manual_pos before the grab (for cancel) + its start top-left.
+    pub members: Vec<GrabMember>,
+    /// Axis lock: `Some(true)` = X only, `Some(false)` = Y only, `None` = free.
+    pub axis: Option<bool>,
 }
 
 /// A drag in progress: the grabbed node id + every moving member with its pre-drag position.
@@ -402,6 +466,9 @@ impl OctansApp {
         app.migrate_templates_to_group_io();
         // Composites claim their container size (demo scenes arrive with boxes visible).
         app.relayout();
+        // Pin the startup layout so later edits (cut a wire, delete a node) never re-flow the
+        // graph — only the demo scenes are auto-laid; everything after keeps its placement.
+        app.pin_positions();
         app
     }
 
@@ -469,6 +536,7 @@ impl OctansApp {
             iface_selected: false,
             add_menu_at: None,
             add_menu_filter: String::new(),
+            wire_menu: None,
             new_port_name: String::new(),
             new_port_type: "octans.f64".to_string(),
             loop_count: 3,
@@ -490,16 +558,27 @@ impl OctansApp {
             wire_grab: None,
             box_sel: None,
             clipboard: None,
+            clipboard_layout: Vec::new(),
+            clipboard_composites: Vec::new(),
             last_cursor_world: egui::pos2(60.0, 60.0),
             frame_counter: 0,
             node_collapsed: HashSet::new(),
             previewed: HashSet::new(),
             cut_stroke: Vec::new(),
             themed: false,
+            screenshot: screenshot::Screenshot::from_env(),
             node_colors: HashMap::new(),
             node_labels: HashMap::new(),
             find_query: String::new(),
             show_find: false,
+            edit_batch: None,
+            box_arm: false,
+            knife_arm: false,
+            box_replace: false,
+            move_mode: None,
+            rename_active: None,
+            drag_src: None,
+            lazy_connect: None,
         }
     }
 
@@ -743,6 +822,33 @@ impl OctansApp {
 
     /// Duplicate a node (same type + config), placed beside the original — Ctrl+D.
     pub fn duplicate_node(&mut self, id: NodeId) {
+        // Composites carry no serde config, so the factory path below can't rebuild them — route
+        // them through their CompositeInfo instead (one Compound: rebuild + placement).
+        if self.composite_branches.contains_key(&id.0) {
+            let mut made = None;
+            self.batched(|app| {
+                if let Some(nid) = app.duplicate_composite(id.0) {
+                    let pos = app.layout.rects[id.0].min + egui::vec2(28.0, 28.0);
+                    app.manual_pos.insert(nid.0, pos);
+                    app.push_edit(history::EditAction::MoveNode {
+                        id: nid.0,
+                        before: None,
+                        after: (pos.x, pos.y),
+                    });
+                    made = Some(nid);
+                }
+            });
+            match made {
+                Some(nid) => {
+                    self.relayout();
+                    self.sel_set.clear();
+                    self.sel_set.insert(nid.0);
+                    self.selected = Some(nid);
+                }
+                None => self.edit_error = Some("couldn't duplicate composite".into()),
+            }
+            return;
+        }
         let Some((type_id, cfg)) = self
             .graph
             .node(id)
@@ -750,21 +856,56 @@ impl OctansApp {
         else {
             return;
         };
-        let new_id = if cfg.is_null() {
-            self.add_node_from_catalog(&type_id)
-        } else {
-            self.add_node_with_config(&type_id, cfg)
-                .or_else(|| self.add_node_from_catalog(&type_id))
-        };
-        match new_id {
+        // Add + place as ONE undo step, and record the offset so it survives redo.
+        let mut made = None;
+        self.batched(|app| {
+            let new_id = if cfg.is_null() {
+                app.add_node_from_catalog(&type_id)
+            } else {
+                app.add_node_with_config(&type_id, cfg)
+                    .or_else(|| app.add_node_from_catalog(&type_id))
+            };
+            if let Some(nid) = new_id {
+                let pos = app.layout.rects[id.0].min + egui::vec2(28.0, 28.0);
+                app.manual_pos.insert(nid.0, pos);
+                app.push_edit(history::EditAction::MoveNode {
+                    id: nid.0,
+                    before: None,
+                    after: (pos.x, pos.y),
+                });
+                made = Some(nid);
+            }
+        });
+        match made {
             Some(nid) => {
-                let pos = self.layout.rects[id.0].min + egui::vec2(28.0, 28.0);
-                self.manual_pos.insert(nid.0, pos);
                 self.relayout();
+                // Select ONLY the copy (not the original too) so the next edit acts on it.
+                self.sel_set.clear();
+                self.sel_set.insert(nid.0);
                 self.selected = Some(nid);
             }
             None => self.edit_error = Some(format!("can't duplicate `{type_id}` (no factory)")),
         }
+    }
+
+    /// The world position at the centre of the current viewport. Palette adds land here (they have
+    /// no cursor context, unlike the Shift+A / right-click add which uses `last_cursor_world`).
+    pub(crate) fn view_center_world(&self) -> egui::Pos2 {
+        ((self.canvas_size * 0.5 - self.camera.pan) / self.camera.zoom).to_pos2()
+    }
+
+    /// Place a just-added node in the current view (else auto-layout drops it at the graph origin,
+    /// off-screen). Anti-stacks successive adds and records the placement so undo/redo restores it.
+    /// Call inside a `batched` block so it coalesces with the AddNode into one undo step.
+    pub(crate) fn place_in_view(&mut self, id: NodeId) {
+        let k = (id.0 % 6) as f32;
+        let pos = self.view_center_world() + egui::vec2(k * 22.0, k * 18.0);
+        self.manual_pos.insert(id.0, pos);
+        self.push_edit(history::EditAction::MoveNode {
+            id: id.0,
+            before: None,
+            after: (pos.x, pos.y),
+        });
     }
 
     /// Create a feedback pair of the palette's chosen element type, probing a zero-ish initial
@@ -852,6 +993,24 @@ impl OctansApp {
                 // Reroutes render as a small Blender-style dot. Wide enough that the pins land at
                 // the left/right edges and the centre stays free to grab-and-move the node.
                 sizes.insert(id, (40.0, 18.0));
+            } else if vn.label == octans_core::GROUP_INPUT_TYPE
+                || vn.label == octans_core::GROUP_OUTPUT_TYPE
+            {
+                // Group I/O nodes get a trailing grey "virtual" socket (like Blender's empty
+                // socket): reserve one extra pin row below the exposed side so a wire dropped on
+                // it adds a new port named after the other endpoint.
+                let exposed = if vn.label == octans_core::GROUP_INPUT_TYPE {
+                    vn.outputs.len()
+                } else {
+                    vn.inputs.len()
+                };
+                sizes.insert(
+                    id,
+                    (
+                        layout::NODE_W,
+                        layout::TITLE_H + (exposed as f32 + 1.0) * layout::PIN_ROW + layout::PAD,
+                    ),
+                );
             } else if self.node_collapsed.contains(&id) {
                 sizes.insert(id, (layout::NODE_W, layout::TITLE_H + 6.0));
             } else {
@@ -1205,8 +1364,13 @@ impl OctansApp {
                     ("right-click input pin", "disconnect"),
                     ("Shift+A / right-click canvas", "add menu: category submenus (Blender-style), type to search"),
                     ("drag a wire into empty space", "link-drag search: opens a type-filtered add menu and auto-wires the new node (works from an output OR an input)"),
-                    ("Shift+drag on empty canvas", "box-select nodes"),
-                    ("Ctrl+right-drag", "knife: cut every wire the stroke crosses"),
+                    ("Shift+drag / B then drag", "box-select nodes (Shift extends, B replaces, Ctrl subtracts)"),
+                    ("Ctrl+right-drag / K", "knife: cut every wire the stroke crosses (K arms a left-drag knife)"),
+                    ("Alt+right-drag node→node", "lazy-connect: auto-wire the two nodes' first matching ports"),
+                    ("Ctrl+Shift+click node", "link to viewer: pin its output preview + open 🔧 (repeat to unpin)"),
+                    ("G grab · X/Y lock", "move the selection with the keyboard; click/Enter commits, Esc cancels"),
+                    ("double-click / F2", "rename the node inline"),
+                    ("L linked · Ctrl+X dissolve", "select the connected island · delete but heal the through-wire"),
                     ("Ctrl+drag a node", "snap its position to the grid"),
                     ("align tools (🔧, 2+ selected)", "align left/right/top/bottom · distribute evenly"),
                     ("F make-links", "connect the selected nodes left→right by matching type"),
@@ -1469,6 +1633,7 @@ impl eframe::App for OctansApp {
         self.palette_window(ctx);
         self.viewport_window(ctx);
         self.add_menu_window(ctx);
+        self.wire_menu_window(ctx);
         self.help_window(ctx);
         self.find_window(ctx);
         // Enter a composite (Tab / ⛶ / double-click) — deferred so it runs outside the panels.
@@ -1489,6 +1654,9 @@ impl eframe::App for OctansApp {
         if self.run == RunState::Playing {
             ctx.request_repaint();
         }
+
+        // Dev/CI capture: render a few frames, grab the framebuffer, write a PNG, then close.
+        self.tick_screenshot(ctx);
     }
 }
 

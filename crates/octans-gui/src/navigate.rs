@@ -80,9 +80,52 @@ impl OctansApp {
             nodes: spec.nodes.clone(),
             edges: spec.edges.clone(),
             defaults: spec.defaults.clone(),
-            portals: Vec::new(),
+            portals: spec.portals.clone(),
         };
-        gspec.build(Self::body_registry(), &self.node_registry).ok()
+        // Composite-aware factories so a body may itself contain composites (nested loops/groups).
+        // Their configs carry `{branches, count}`; the branch templates live in the global set.
+        // catch_unwind: a missing/incompatible nested template must surface, not crash.
+        let facs = self.lowering_factories();
+        std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            gspec.build(Self::body_registry(), &facs).ok()
+        }))
+        .ok()
+        .flatten()
+    }
+
+    /// Reconstruct the composite metadata (`composite_branches`) for a body's composite nodes from
+    /// their `{branches, count}` configs — so, once inside the body, a nested composite renders as
+    /// a container and can be entered. Keyed by the child graph's node index (== spec node index).
+    fn composite_branches_from_spec(&self, spec: &BodySpec) -> HashMap<usize, CompositeInfo> {
+        let mut m = HashMap::new();
+        for (i, n) in spec.nodes.iter().enumerate() {
+            let kind = match n.type_id.as_str() {
+                "octans.core.loop" => "loop",
+                "octans.core.map" => "map",
+                "octans.core.group" => "group",
+                "octans.core.branch_switch" => "branch_switch",
+                "octans.core.bool_switch" => "bool_switch",
+                "octans.core.strategy" => "strategy",
+                _ => continue,
+            };
+            let branches: Vec<String> =
+                serde_json::from_value(n.config.get("branches").cloned().unwrap_or_default())
+                    .unwrap_or_default();
+            if branches.is_empty() {
+                continue;
+            }
+            let count = n.config.get("count").and_then(|v| v.as_u64()).unwrap_or(0) as usize;
+            m.insert(
+                i,
+                CompositeInfo {
+                    kind: kind.to_string(),
+                    branches,
+                    count,
+                    labels: Vec::new(),
+                },
+            );
+        }
+        m
     }
 
     /// Enter (Tab into) the composite node `id`: swap the document to its selected branch's body.
@@ -148,10 +191,15 @@ impl OctansApp {
             redo_stack: std::mem::take(&mut self.redo_stack),
         };
         self.edit_stack.push(level);
+        // Reconstruct the child body's composite metadata so nested composites render + open.
+        self.composite_branches = self.composite_branches_from_spec(&spec);
         self.body_cache.clear();
         self.containers.clear();
         self.reset_nav_transient();
         self.rebuild_after_edit();
+        // Pin the body's laid-out positions (same as at startup) so edits INSIDE the group — e.g.
+        // disconnecting a wire — don't re-flow the body nodes ("another tidy on disconnect").
+        self.pin_positions();
         self.fit_view();
     }
 
@@ -167,9 +215,18 @@ impl OctansApp {
                 continue;
             }
             remap.insert(id.0, nodes.len());
+            // A composite node's `to_json` is null — bake in what rebuilds it (its branch template
+            // names + loop count), so a nested composite survives capture instead of vanishing.
+            let config = match self.composite_branches.get(&id.0) {
+                Some(info) => serde_json::json!({
+                    "branches": info.branches,
+                    "count": info.count,
+                }),
+                None => node.to_json(),
+            };
             nodes.push(NodeSpec {
                 type_id: node.node_type().to_string(),
-                config: node.to_json(),
+                config,
             });
         }
         let edges: Vec<EdgeSpec> = self
@@ -219,12 +276,30 @@ impl OctansApp {
                 });
             }
         }
+        // Feedback (z⁻¹) portals inside the body, with reader/writer indices remapped to local
+        // (compacted) node indices. Without this, a portal placed in the body is lost on capture —
+        // its reader/writer have no factory, so the body wipes on the next rebuild.
+        let portals: Vec<octans_core::PortalSpec> = self
+            .graph
+            .feedback_specs()
+            .into_iter()
+            .filter_map(|ps| {
+                Some(octans_core::PortalSpec {
+                    reader: *remap.get(&ps.reader)?,
+                    writer: *remap.get(&ps.writer)?,
+                    elem: ps.elem,
+                    initial: ps.initial,
+                    depth: ps.depth,
+                })
+            })
+            .collect();
         BodySpec {
             nodes,
             edges,
             inputs,
             outputs,
             defaults,
+            portals,
         }
     }
 
@@ -262,25 +337,19 @@ impl OctansApp {
         self.containers.clear();
         self.reset_nav_transient();
 
-        // Write the edited body back (validates + rebuilds composites + records a TemplateEdit),
-        // but only if it actually changed — a no-op enter→exit must not touch undo/redo history.
+        // Write the edited body back, but only if it actually changed — a no-op enter→exit must
+        // not touch undo/redo history. `apply_interface_edit` rebuilds every composite using the
+        // template, migrates the parent's wires across boundary RENAMES, and prunes (undoably) the
+        // wires a RETYPE or REMOVAL orphans — recording it all as one InterfaceEdit. For a
+        // brand-new template (no `before`) there are no parent wires yet, so just register it.
         match self.templates.iter().find(|(n, _)| *n == name) {
             Some((_, cur)) => {
                 let unchanged = serde_json::to_value(cur).ok() == serde_json::to_value(&spec).ok();
                 if !unchanged {
-                    self.set_template_undoable(&name, spec, false);
+                    self.apply_interface_edit(&name, spec, level.renames.clone());
                 }
             }
             None => self.templates.push((name, spec)),
-        }
-        // Interface renames made inside the body change the composite node's port names, which
-        // would orphan the parent's wires — migrate them to the new names, then prune anything
-        // left dangling (e.g. a removed boundary).
-        for (is_input, old, new) in &level.renames {
-            self.migrate_composite_edge(level.composite_id, *is_input, old, new);
-        }
-        if !level.renames.is_empty() {
-            let _ = self.graph.prune_orphan_edges(NodeId(level.composite_id));
         }
         self.rebuild_after_edit();
     }
@@ -306,6 +375,7 @@ impl OctansApp {
         self.box_sel = None;
         self.cut_stroke.clear();
         self.add_menu_at = None;
+        self.wire_menu = None;
         self.values.clear();
         self.history.clear();
         self.textures.clear();
@@ -349,7 +419,159 @@ impl OctansApp {
         }
     }
 
+    /// If we're editing inside a LOOP body, the OTHER Group I/O node. A loop's inputs and outputs
+    /// must stay in lockstep — each output feeds back into its paired input, so their port sets
+    /// (names + types) must match, or `Loop::from_body` panics and the rebuild silently reverts
+    /// (the "loop IO always stays float" bug). `None` for groups/switches (independent interfaces).
+    fn loop_io_sibling(&self, node_id: usize) -> Option<usize> {
+        use octans_core::{GROUP_INPUT_TYPE, GROUP_OUTPUT_TYPE};
+        let lvl = self.edit_stack.last()?;
+        if lvl.composite_branches.get(&lvl.composite_id)?.kind != "loop" {
+            return None;
+        }
+        let want = match self.graph.node(NodeId(node_id))?.node_type() {
+            GROUP_INPUT_TYPE => GROUP_OUTPUT_TYPE,
+            GROUP_OUTPUT_TYPE => GROUP_INPUT_TYPE,
+            _ => return None,
+        };
+        self.graph
+            .nodes()
+            .find(|(_, n)| n.node_type() == want)
+            .map(|(id, _)| id.0)
+    }
+
+    /// Keep a loop's sibling Group I/O in lockstep with `node_id`'s ports (names + types),
+    /// dropping the sibling's now-invalid exposed-side wires (a port that was removed or retyped).
+    fn mirror_loop_io(&mut self, node_id: usize) {
+        use octans_core::{GROUP_INPUT_TYPE, LOOP_INDEX_PORT};
+        let Some(sib) = self.loop_io_sibling(node_id) else {
+            return;
+        };
+        let sib_is_in =
+            self.graph.node(NodeId(sib)).map(|n| n.node_type()) == Some(GROUP_INPUT_TYPE);
+        // Only the LOOP-THROUGH ports are kept in lockstep — the implicit `index` input (Blender's
+        // Repeat "Iteration" socket) lives on the input side alone and is never mirrored across.
+        let through: Vec<(String, String)> = self
+            .group_io_ports(node_id)
+            .into_iter()
+            .filter(|(n, _)| n != LOOP_INDEX_PORT)
+            .collect();
+        // Preserve the sibling's own `index` port (present only when the sibling IS the input side).
+        let sib_index: Vec<(String, String)> = self
+            .group_io_ports(sib)
+            .into_iter()
+            .filter(|(n, _)| n == LOOP_INDEX_PORT)
+            .collect();
+        let mut want = through;
+        if sib_is_in {
+            want.extend(sib_index);
+        }
+        let have = self.group_io_ports(sib);
+        if want == have {
+            return;
+        }
+        // Sibling ports whose type changed or that vanished → their wires are invalid.
+        let invalid: Vec<String> = have
+            .iter()
+            .filter(|(n, t)| {
+                want.iter()
+                    .find(|(wn, _)| wn == n)
+                    .map(|(_, wt)| wt != t)
+                    .unwrap_or(true)
+            })
+            .map(|(n, _)| n.clone())
+            .collect();
+        self.set_group_io_ports(sib, &want);
+        for name in invalid {
+            let victims: Vec<(usize, String, usize, String)> = if sib_is_in {
+                self.graph
+                    .edges()
+                    .filter(|e| e.from.0 == sib && e.from_port == name)
+                    .map(|e| (e.from.0, e.from_port.to_string(), e.to.0, e.to_port.to_string()))
+                    .collect()
+            } else {
+                self.graph
+                    .edges()
+                    .filter(|e| e.to.0 == sib && e.to_port == name)
+                    .map(|e| (e.from.0, e.from_port.to_string(), e.to.0, e.to_port.to_string()))
+                    .collect()
+            };
+            for (f, fp, t, tp) in victims {
+                self.graph.remove_edge(NodeId(f), &fp, NodeId(t), &tp);
+            }
+        }
+        let _ = self.graph.prune_orphan_edges(NodeId(sib));
+        self.recompile();
+    }
+
+    /// Reorder a Group I/O port up/down (Blender lets you reorder sockets). Reorders the composite
+    /// node's ports to match; a no-op at the ends.
+    pub(crate) fn move_group_port(&mut self, node_id: usize, name: &str, up: bool) {
+        let mut ports = self.group_io_ports(node_id);
+        let Some(i) = ports.iter().position(|(n, _)| n == name) else {
+            return;
+        };
+        let j = if up {
+            i.checked_sub(1)
+        } else {
+            (i + 1 < ports.len()).then_some(i + 1)
+        };
+        let Some(j) = j else { return };
+        ports.swap(i, j);
+        self.set_group_io_ports(node_id, &ports);
+        self.mirror_loop_io(node_id);
+        self.recompile();
+    }
+
     /// Add a port to a Group I/O node (a new zone input/output). No-op on empty / duplicate name.
+    /// A port name that doesn't collide with `node_id`'s existing Group I/O ports: `base`, else
+    /// `base.001`, `base.002`… (Blender's duplicate-suffix style). Empty `base` becomes `value`.
+    fn unique_group_port(&self, node_id: usize, base: &str) -> String {
+        let existing = self.group_io_ports(node_id);
+        let taken = |s: &str| existing.iter().any(|(n, _)| n == s);
+        let base = if base.trim().is_empty() { "value" } else { base };
+        if !taken(base) {
+            return base.to_string();
+        }
+        (1..)
+            .map(|i| format!("{base}.{i:03}"))
+            .find(|c| !taken(c))
+            .unwrap()
+    }
+
+    /// Complete a wire dropped on a Group I/O node's grey virtual socket: materialise a fresh port
+    /// (named after the OTHER endpoint, typed to match it), then wire it — Blender's "connect to
+    /// the empty socket to grow the interface". Returns whether a port was created.
+    pub(crate) fn connect_via_virtual(
+        &mut self,
+        from: NodeId,
+        from_port: &str,
+        to: NodeId,
+        to_port: &str,
+    ) -> bool {
+        if from_port == crate::canvas::VIRTUAL_PORT {
+            // Group Input's virtual OUTPUT → an inner input: new group input typed like the target.
+            let Some(ty) = self.port_type(to, to_port, true) else {
+                return false;
+            };
+            let name = self.unique_group_port(from.0, to_port);
+            self.add_group_port(from.0, &name, ty.id);
+            self.try_connect(from, &name, to, to_port);
+            true
+        } else if to_port == crate::canvas::VIRTUAL_PORT {
+            // An inner output → Group Output's virtual INPUT: new group output typed like the source.
+            let Some(ty) = self.port_type(from, from_port, false) else {
+                return false;
+            };
+            let name = self.unique_group_port(to.0, from_port);
+            self.add_group_port(to.0, &name, ty.id);
+            self.try_connect(from, from_port, to, &name);
+            true
+        } else {
+            false
+        }
+    }
+
     pub(crate) fn add_group_port(&mut self, node_id: usize, name: &str, type_id: &str) {
         let name = name.trim();
         let mut ports = self.group_io_ports(node_id);
@@ -358,6 +580,7 @@ impl OctansApp {
         }
         ports.push((name.to_string(), type_id.to_string()));
         self.set_group_io_ports(node_id, &ports);
+        self.mirror_loop_io(node_id);
     }
 
     /// Remove a port from a Group I/O node, pruning any wires that referenced it.
@@ -366,6 +589,7 @@ impl OctansApp {
         ports.retain(|(n, _)| n != name);
         self.set_group_io_ports(node_id, &ports);
         let _ = self.graph.prune_orphan_edges(NodeId(node_id));
+        self.mirror_loop_io(node_id);
         self.recompile();
     }
 
@@ -427,6 +651,45 @@ impl OctansApp {
                 .renames
                 .push((is_in, old.to_string(), new.to_string()));
         }
+        self.mirror_loop_io(node_id);
+        self.recompile();
+    }
+
+    /// Change the TYPE of an existing Group I/O port: rebuild the node with the new element type
+    /// and drop the wires on its exposed side (a type change makes them invalid — the boundary
+    /// type is derived from the port). Captured in the body's TemplateEdit on exit, which rebuilds
+    /// composites using the group (matching the rename/remove behaviour). No-op if unchanged.
+    pub(crate) fn retype_group_port(&mut self, node_id: usize, name: &str, new_elem: &str) {
+        use octans_core::GROUP_INPUT_TYPE;
+        let mut ports = self.group_io_ports(node_id);
+        let Some(slot) = ports.iter_mut().find(|(n, _)| n == name) else {
+            return;
+        };
+        if slot.1 == new_elem {
+            return;
+        }
+        slot.1 = new_elem.to_string();
+        let is_in =
+            self.graph.node(NodeId(node_id)).map(|n| n.node_type()) == Some(GROUP_INPUT_TYPE);
+        // Wires on the exposed side of this port become type-invalid; collect then drop them.
+        let victims: Vec<(usize, String, usize, String)> = if is_in {
+            self.graph
+                .edges()
+                .filter(|e| e.from.0 == node_id && e.from_port == name)
+                .map(|e| (e.from.0, e.from_port.to_string(), e.to.0, e.to_port.to_string()))
+                .collect()
+        } else {
+            self.graph
+                .edges()
+                .filter(|e| e.to.0 == node_id && e.to_port == name)
+                .map(|e| (e.from.0, e.from_port.to_string(), e.to.0, e.to_port.to_string()))
+                .collect()
+        };
+        self.set_group_io_ports(node_id, &ports);
+        for (f, fp, t, tp) in victims {
+            self.graph.remove_edge(NodeId(f), &fp, NodeId(t), &tp);
+        }
+        self.mirror_loop_io(node_id);
         self.recompile();
     }
 
@@ -454,6 +717,8 @@ impl OctansApp {
             Rename(String, String),
             Remove(String),
             Add(String, String),
+            Retype(String, String),
+            Move(String, bool),
         }
         let mut op: Option<Op> = None;
         for (name, tyid) in &ports {
@@ -463,7 +728,25 @@ impl OctansApp {
                     if ui.small_button("✕").on_hover_text("remove port").clicked() {
                         op = Some(Op::Remove(name.clone()));
                     }
-                    ui.weak(tyid.rsplit('.').next().unwrap_or(tyid));
+                    if ui.small_button("▼").on_hover_text("move down").clicked() {
+                        op = Some(Op::Move(name.clone(), false));
+                    }
+                    if ui.small_button("▲").on_hover_text("move up").clicked() {
+                        op = Some(Op::Move(name.clone(), true));
+                    }
+                    // Editable port TYPE (was a static label).
+                    let mut sel = tyid.clone();
+                    egui::ComboBox::from_id_salt(("gio-retype", node_id, name.as_str()))
+                        .selected_text(tyid.rsplit('.').next().unwrap_or(tyid).to_string())
+                        .width(66.0)
+                        .show_ui(ui, |ui| {
+                            for (label, tid) in GROUP_IO_TYPES {
+                                ui.selectable_value(&mut sel, tid.to_string(), *label);
+                            }
+                        });
+                    if sel != *tyid {
+                        op = Some(Op::Retype(name.clone(), sel));
+                    }
                     let mut nm = name.clone();
                     if ui
                         .add(
@@ -521,6 +804,28 @@ impl OctansApp {
                 op = Some(Op::Add(name, self.new_port_type.clone()));
             }
         });
+        // Inside a LOOP body, the Group Input can expose the implicit iteration counter with one
+        // click (Blender's Repeat "Iteration" socket) — no separate LoopIndex node needed. It's
+        // injected each pass and, unlike loop-through ports, is never mirrored to the output side.
+        let in_loop_body = self
+            .edit_stack
+            .last()
+            .and_then(|l| l.composite_branches.get(&l.composite_id))
+            .map(|i| i.kind == "loop")
+            .unwrap_or(false);
+        if is_in
+            && in_loop_body
+            && !ports.iter().any(|(n, _)| n == octans_core::LOOP_INDEX_PORT)
+            && ui
+                .button("＋ loop index")
+                .on_hover_text("expose the current iteration (0-based) to the body")
+                .clicked()
+        {
+            op = Some(Op::Add(
+                octans_core::LOOP_INDEX_PORT.to_string(),
+                "octans.f64".to_string(),
+            ));
+        }
         match op {
             Some(Op::Rename(old, new)) => self.rename_group_port(node_id, &old, &new),
             Some(Op::Remove(name)) => self.remove_group_port(node_id, &name),
@@ -528,6 +833,8 @@ impl OctansApp {
                 self.add_group_port(node_id, &name, &ty);
                 self.new_port_name.clear();
             }
+            Some(Op::Retype(name, ty)) => self.retype_group_port(node_id, &name, &ty),
+            Some(Op::Move(name, up)) => self.move_group_port(node_id, &name, up),
             None => {}
         }
     }
@@ -862,5 +1169,74 @@ mod iface_tests {
         assert!(has(&app, "extra"), "port added to the Group Input node");
         app.remove_group_port(gi.0, "extra");
         assert!(!has(&app, "extra"), "port removed again");
+    }
+
+    /// Group I/O ports can be reordered.
+    #[test]
+    fn group_io_ports_reorder() {
+        let mut app = OctansApp::from_scene(SceneKind::Loops);
+        let fib = fib_loop(&app);
+        app.enter_composite(fib.0);
+        let gi = app
+            .graph
+            .nodes()
+            .find(|(_, n)| n.node_type() == octans_core::GROUP_INPUT_TYPE)
+            .map(|(id, _)| id)
+            .unwrap();
+        app.add_group_port(gi.0, "a", "octans.f64");
+        app.add_group_port(gi.0, "b", "octans.f64");
+        let names = |app: &OctansApp| -> Vec<String> {
+            app.graph
+                .node(gi)
+                .unwrap()
+                .outputs()
+                .iter()
+                .map(|p| p.name.to_string())
+                .collect()
+        };
+        let before = names(&app);
+        let (ia, ib) = (
+            before.iter().position(|n| n == "a").unwrap(),
+            before.iter().position(|n| n == "b").unwrap(),
+        );
+        assert!(ia < ib, "a before b initially");
+        app.move_group_port(gi.0, "a", false); // move `a` down
+        let after = names(&app);
+        assert!(
+            after.iter().position(|n| n == "a").unwrap()
+                > after.iter().position(|n| n == "b").unwrap(),
+            "a moved after b: {after:?}"
+        );
+    }
+
+    /// The Group I/O port editor can change an existing port's TYPE.
+    #[test]
+    fn group_io_port_editor_retypes_a_port() {
+        let mut app = OctansApp::from_scene(SceneKind::Loops);
+        let fib = fib_loop(&app);
+        app.enter_composite(fib.0);
+        let gi = app
+            .graph
+            .nodes()
+            .find(|(_, n)| n.node_type() == octans_core::GROUP_INPUT_TYPE)
+            .map(|(id, _)| id)
+            .expect("body has a Group Input node");
+        app.add_group_port(gi.0, "amt", "octans.f64");
+        let ty = |app: &OctansApp| {
+            app.graph
+                .node(gi)
+                .unwrap()
+                .outputs()
+                .iter()
+                .find(|s| s.name == "amt")
+                .map(|s| s.ty.id.to_string())
+        };
+        assert_eq!(ty(&app).as_deref(), Some("octans.f64"));
+        app.retype_group_port(gi.0, "amt", "octans.i64");
+        assert_eq!(
+            ty(&app).as_deref(),
+            Some("octans.i64"),
+            "the port's type was changed"
+        );
     }
 }

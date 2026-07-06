@@ -1,0 +1,48 @@
+# The only always-on component. ~1 vCPU / 128Mi, no GPU. One replica: a second
+# would double-provision runners (no leader election in this MVP).
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: octans-runner-dispatcher
+  namespace: ili
+  labels:
+    app: octans-runner-dispatcher
+spec:
+  replicas: 1
+  strategy:
+    type: Recreate
+  selector:
+    matchLabels:
+      app: octans-runner-dispatcher
+  template:
+    metadata:
+      labels:
+        app: octans-runner-dispatcher
+    spec:
+      serviceAccountName: octans-runner-dispatcher
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 1001
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: dispatcher
+          image: ghcr.io/ilithebutterfly/octans-runner-dispatcher:latest
+          imagePullPolicy: Always
+          envFrom:
+            - configMapRef:
+                name: octans-runner-config
+            - secretRef:
+                name: octans-runner-creds
+          resources:
+            requests:
+              cpu: "50m"
+              memory: "64Mi"
+            limits:
+              cpu: "500m"
+              memory: "256Mi"
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: ["ALL"]

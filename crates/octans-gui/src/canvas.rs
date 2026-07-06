@@ -7,6 +7,10 @@ use eframe::egui::{self, pos2, Align2, Color32, CornerRadius, FontId, Pos2, Stro
 use octans_core::NodeId;
 use std::collections::{HashMap, HashSet};
 
+/// Sentinel port name for the grey "virtual" socket on Group I/O nodes — the empty trailing socket
+/// that, when wired, materialises a fresh port named after the other endpoint.
+pub(crate) const VIRTUAL_PORT: &str = "";
+
 /// The selector value that picks branch `i` of a composite, for the tab label. Integer branch
 /// switches show the index; boolean switches show false/true; loops/maps/strategies have no
 /// selector value (return `None`, so the tab shows just the branch name).
@@ -57,6 +61,35 @@ fn edge_state_color(from: NodeId, last: &Option<TickSnapshot>) -> Option<Color32
 }
 
 impl OctansApp {
+    /// While a wire drag is active, the color for a candidate pin: bright green when dropping here
+    /// would connect, dim grey when it wouldn't (Blender's live socket highlighting). `None` when
+    /// no drag is active or this pin is on the wrong side (a drag from an output only lights inputs).
+    fn pin_highlight(&self, node: NodeId, port: &str, is_input: bool) -> Option<Color32> {
+        let (sn, sp, src_is_output) = self.drag_src.as_ref()?;
+        // A drag from an OUTPUT seeks INPUTS; a drag from an INPUT seeks OUTPUTS.
+        if *src_is_output != is_input {
+            return None;
+        }
+        if *sn == node && sp == port {
+            return None; // never highlight the pin being dragged from
+        }
+        // A grey virtual group socket adapts to whatever it meets, so any opposite-side pin is a
+        // valid drop (either endpoint being virtual lights the other green).
+        if sp == VIRTUAL_PORT || port == VIRTUAL_PORT {
+            return Some(Color32::from_rgb(120, 230, 130));
+        }
+        let ok = if *src_is_output {
+            self.graph.can_connect(*sn, sp, node, port).is_ok()
+        } else {
+            self.graph.can_connect(node, port, *sn, sp).is_ok()
+        };
+        Some(if ok {
+            Color32::from_rgb(120, 230, 130)
+        } else {
+            Color32::from_gray(72)
+        })
+    }
+
     /// Where a node's pin rows start (containers reserve a tab strip under the title).
     fn pins_top(&self, id: usize) -> f32 {
         if self.containers.contains_key(&id) {
@@ -66,17 +99,165 @@ impl OctansApp {
         }
     }
 
+    /// One frame of a keyboard grab (Blender's G): move the grabbed selection to follow the
+    /// cursor, honoring X/Y axis locks and Ctrl grid-snap; a primary click or Enter commits the
+    /// move as one undo step, Esc or a right click cancels it (restoring the start positions).
+    fn tick_grab(&mut self, ui: &egui::Ui, resp: &egui::Response, origin: Pos2) {
+        // Axis-lock toggles (X constrains to horizontal, Y to vertical; press again to free).
+        let (kx, ky) = ui.input(|i| (i.key_pressed(egui::Key::X), i.key_pressed(egui::Key::Y)));
+        if let Some(mm) = self.move_mode.as_mut() {
+            if kx {
+                mm.axis = if mm.axis == Some(true) { None } else { Some(true) };
+            }
+            if ky {
+                mm.axis = if mm.axis == Some(false) { None } else { Some(false) };
+            }
+        }
+        let (kenter, kesc, snap) = ui.input(|i| {
+            (
+                i.key_pressed(egui::Key::Enter),
+                i.key_pressed(egui::Key::Escape),
+                i.modifiers.command,
+            )
+        });
+        let primary = ui.input(|i| i.pointer.primary_pressed());
+        let secondary = ui.input(|i| i.pointer.secondary_pressed());
+        let cursor = resp
+            .hover_pos()
+            .or_else(|| ui.input(|i| i.pointer.hover_pos()));
+        let cursor_world =
+            cursor.map(|p| ((p - origin - self.camera.pan) / self.camera.zoom).to_pos2());
+
+        let Some((o, axis, members)) = self
+            .move_mode
+            .as_ref()
+            .map(|m| (m.origin, m.axis, m.members.clone()))
+        else {
+            return;
+        };
+
+        // Cancel: put every member back where it started.
+        if kesc || secondary {
+            self.move_mode = None;
+            for (id, before, _) in members {
+                match before {
+                    Some((x, y)) => {
+                        self.manual_pos.insert(id, pos2(x, y));
+                    }
+                    None => {
+                        self.manual_pos.remove(&id);
+                    }
+                }
+            }
+            self.relayout();
+            return;
+        }
+
+        // Live move: offset each member by (cursor − grab origin), axis-locked, snapped on Ctrl.
+        if let Some(cw) = cursor_world {
+            let mut d = cw - o;
+            match axis {
+                Some(true) => d.y = 0.0,
+                Some(false) => d.x = 0.0,
+                None => {}
+            }
+            for (id, _before, start) in &members {
+                let mut np = *start + d;
+                if snap {
+                    np = Self::snap_pos(np);
+                }
+                self.manual_pos.insert(*id, np);
+                if let Some(r) = self.layout.rects.get(*id) {
+                    let size = r.size();
+                    self.layout.rects[*id] = egui::Rect::from_min_size(np, size);
+                }
+            }
+        }
+
+        // Commit: record each net displacement as one undo step.
+        if kenter || primary {
+            let moves: Vec<crate::history::EditAction> = members
+                .iter()
+                .filter_map(|&(id, before, _)| {
+                    let after = self.layout.rects.get(id)?.min;
+                    (before != Some((after.x, after.y))).then_some(
+                        crate::history::EditAction::MoveNode {
+                            id,
+                            before,
+                            after: (after.x, after.y),
+                        },
+                    )
+                })
+                .collect();
+            self.move_mode = None;
+            match moves.len() {
+                0 => {}
+                1 => self.push_edit(moves.into_iter().next().unwrap()),
+                _ => self.push_edit(crate::history::EditAction::Compound(moves)),
+            }
+            self.relayout();
+        }
+    }
+
     pub(crate) fn canvas_ui(&mut self, ui: &mut egui::Ui) {
         let (resp, painter) =
             ui.allocate_painter(ui.available_size(), egui::Sense::click_and_drag());
         let origin = resp.rect.min;
         self.canvas_size = resp.rect.size();
 
-        // Background drag: Shift-drag rubber-band box-selects; a plain drag pans (Blender uses
-        // MMB to pan, but Octans kept LMB pan — Shift frees box-select without stealing it).
+        // Keyboard grab (Blender's G): while active, the selection follows the cursor and this
+        // frame's clicks/drags commit or cancel it instead of panning/selecting.
+        let grabbing = self.move_mode.is_some();
+        if grabbing {
+            self.tick_grab(ui, &resp, origin);
+        }
+
         let shift = ui.input(|i| i.modifiers.shift);
-        if resp.drag_started() && shift {
+        let ctrl = ui.input(|i| i.modifiers.command);
+        let alt = ui.input(|i| i.modifiers.alt);
+        let rmb_down = ui.input(|i| i.pointer.secondary_down());
+        let lmb_down = ui.input(|i| i.pointer.primary_down());
+        let cursor_world = resp
+            .hover_pos()
+            .or_else(|| ui.input(|i| i.pointer.hover_pos()))
+            .map(|p| ((p - origin - self.camera.pan) / self.camera.zoom).to_pos2());
+
+        // Node Wrangler lazy-connect: Alt+RMB drag from one node to another auto-wires them (no
+        // aiming at sockets). Record the source node on press; the release is resolved at frame
+        // end (once we know the node under the cursor), drawing a guide line meanwhile.
+        if alt && rmb_down && self.lazy_connect.is_none() {
+            self.lazy_connect = cursor_world.and_then(|w| self.node_at_world(w));
+        }
+        let resolve_lazy = self.lazy_connect.is_some() && !(alt && rmb_down);
+
+        // Knife: Ctrl+RMB drag, OR press K then left-drag (K arms a knife stroke, Blender-style).
+        // Accumulate the stroke here; it's drawn + resolved (cutting crossed wires) at frame end.
+        let knifing = (ctrl && rmb_down) || (self.knife_arm && lmb_down);
+        if knifing {
+            if let Some(p) = resp
+                .hover_pos()
+                .or_else(|| ui.input(|i| i.pointer.hover_pos()))
+            {
+                if self.cut_stroke.last() != Some(&p) {
+                    self.cut_stroke.push(p);
+                }
+            }
+        }
+        let resolve_cut = !self.cut_stroke.is_empty() && !knifing;
+
+        // Background drag: Shift-drag EXTENDS the selection, a B-armed drag REPLACES it (rubber-band
+        // box-select); a plain drag pans (Blender uses MMB to pan, but Octans kept LMB pan — Shift
+        // or the B key frees box-select without stealing pan). Ctrl during a Shift-box REMOVES.
+        // A grab or an armed knife owns the drag instead.
+        // Pan / box-select / node-drag are PRIMARY-button gestures. egui marks a widget "dragged"
+        // on ANY button press, so without this guard a Ctrl+RMB (knife) or Alt+RMB (lazy-connect)
+        // drag would also pan the canvas — the "drag takes over" bug.
+        let prim = egui::PointerButton::Primary;
+        let drag_free = !grabbing && !self.knife_arm;
+        if drag_free && resp.drag_started_by(prim) && (shift || self.box_arm) {
             self.box_sel = resp.interact_pointer_pos();
+            self.box_replace = self.box_arm && !shift; // B-armed plain drag replaces
+            self.box_arm = false;
         }
         if self.box_sel.is_some() {
             if resp.drag_stopped() {
@@ -88,45 +269,36 @@ impl OctansApp {
                     let to_world =
                         |p: Pos2| ((p - origin - self.camera.pan) / self.camera.zoom).to_pos2();
                     let sel_rect = egui::Rect::from_two_pos(to_world(a), to_world(b));
-                    if !shift {
-                        // (kept for parity; Shift is held to start, so this rarely runs)
+                    if self.box_replace {
+                        self.sel_set.clear();
                     }
+                    let subtract = ctrl && !self.box_replace;
                     for vn in &self.view.nodes {
                         if vn.dead {
                             continue;
                         }
                         if sel_rect.intersects(self.layout.rects[vn.id.0]) {
-                            self.sel_set.insert(vn.id.0);
+                            if subtract {
+                                self.sel_set.remove(&vn.id.0);
+                            } else {
+                                self.sel_set.insert(vn.id.0);
+                            }
                         }
                     }
                     self.selected = None;
                 }
                 self.box_sel = None;
+                self.box_replace = false;
             }
-        } else if resp.dragged() {
+        } else if drag_free && resp.dragged_by(prim) {
             self.camera.pan += resp.drag_delta();
         }
-        let box_rect = if let (Some(a), true) = (self.box_sel, resp.dragged()) {
+        let box_rect = if let (Some(a), true) = (self.box_sel, resp.dragged_by(prim)) {
             resp.interact_pointer_pos()
                 .map(|b| egui::Rect::from_two_pos(a, b))
         } else {
             None
         };
-        // Knife: Ctrl + right-mouse drag accumulates a stroke that cuts every wire it crosses
-        // (resolved at the end of the frame, once pin positions are known).
-        let ctrl = ui.input(|i| i.modifiers.command);
-        let rmb_down = ui.input(|i| i.pointer.secondary_down());
-        if ctrl && rmb_down {
-            if let Some(p) = resp
-                .hover_pos()
-                .or_else(|| ui.input(|i| i.pointer.hover_pos()))
-            {
-                if self.cut_stroke.last() != Some(&p) {
-                    self.cut_stroke.push(p);
-                }
-            }
-        }
-        let resolve_cut = !self.cut_stroke.is_empty() && !rmb_down;
         // Zoom on scroll, centered on the cursor.
         let scroll = ui.input(|i| i.smooth_scroll_delta.y);
         if scroll != 0.0 {
@@ -139,10 +311,14 @@ impl OctansApp {
             }
         }
 
-        // Shift+A (Blender's add menu) over the canvas, or right-click empty space: open the
-        // searchable add-menu at the cursor; the node lands where you clicked.
+        // Shift+A (Blender's add menu) over the canvas always opens the add-menu at the cursor.
+        // A plain right-click is resolved LATER (once pin positions exist): on a wire it opens the
+        // link menu, in empty space the add-menu. (Ctrl+RMB is the knife, Alt+RMB lazy-connect.)
         let shift_a = ui.input(|i| i.modifiers.shift && i.key_pressed(egui::Key::A));
-        if (resp.secondary_clicked() && !ctrl) || (resp.hovered() && shift_a) {
+        let secondary_click_at = (resp.secondary_clicked() && !ctrl && !alt)
+            .then(|| resp.hover_pos().or_else(|| ui.input(|i| i.pointer.hover_pos())))
+            .flatten();
+        if shift_a && resp.hovered() {
             if let Some(ptr) = resp
                 .hover_pos()
                 .or_else(|| ui.input(|i| i.pointer.hover_pos()))
@@ -159,9 +335,14 @@ impl OctansApp {
                 ((ptr - origin - self.camera.pan) / self.camera.zoom).to_pos2();
         }
         // Esc: close the add-menu, clear the selection, or (if nothing to dismiss and we're
-        // inside a group) climb out one level.
-        if ui.input(|i| i.key_pressed(egui::Key::Escape)) {
-            if self.add_menu_at.is_some() {
+        // inside a group) climb out one level. (A grab consumes its own Esc in tick_grab.)
+        if !grabbing && ui.input(|i| i.key_pressed(egui::Key::Escape)) {
+            if self.box_arm || self.knife_arm {
+                self.box_arm = false;
+                self.knife_arm = false;
+            } else if self.wire_menu.is_some() {
+                self.wire_menu = None;
+            } else if self.add_menu_at.is_some() {
                 self.add_menu_at = None;
                 self.pending_wire = None; // don't leak a link-drag into the next add
             } else if self.body_sel.is_some() {
@@ -263,6 +444,40 @@ impl OctansApp {
                     (vn.id.0, p.name.clone()),
                     cam.to_screen(pos2(r.right(), wy), origin),
                 );
+            }
+            // Grey virtual socket at the bottom of a Group I/O node (exposed side only): a Group
+            // Input gets a trailing output pin, a Group Output a trailing input pin. Wiring from/to
+            // it adds a new port (handled in the drag-stop resolution below).
+            if !collapsed && hide_inputs {
+                let wy = r.top() + self.pins_top(vn.id.0) + (vn.outputs.len() as f32 + 0.5) * PIN_ROW;
+                out_pin.insert(
+                    (vn.id.0, VIRTUAL_PORT.to_string()),
+                    cam.to_screen(pos2(r.right(), wy), origin),
+                );
+            }
+            if !collapsed && hide_outputs {
+                let wy = r.top() + self.pins_top(vn.id.0) + (vn.inputs.len() as f32 + 0.5) * PIN_ROW;
+                in_pin.insert(
+                    (vn.id.0, VIRTUAL_PORT.to_string()),
+                    cam.to_screen(pos2(r.left(), wy), origin),
+                );
+            }
+        }
+
+        // Resolve a plain right-click now that pin positions exist: on a wire → the link context
+        // menu; otherwise → the add-menu (Blender opens Add in empty space, a link menu on a noodle).
+        if let Some(ptr) = secondary_click_at {
+            let world = ((ptr - origin - self.camera.pan) / self.camera.zoom).to_pos2();
+            self.last_cursor_world = world;
+            match self.wire_at(ptr, &out_pin, &in_pin, zoom) {
+                Some((f, fp, t, tp)) => {
+                    self.wire_menu = Some((ptr, world, f, fp, t, tp));
+                    self.add_menu_at = None;
+                }
+                None => {
+                    self.add_menu_at = Some((ptr, world));
+                    self.add_menu_filter.clear();
+                }
             }
         }
 
@@ -366,9 +581,8 @@ impl OctansApp {
                         edge_state_color(e.from, &self.last_tick).unwrap_or(ty_col),
                     )
                 };
-                let dx = ((p1.x - p0.x).abs() * 0.5).max(30.0 * zoom);
                 let bez = egui::epaint::CubicBezierShape::from_points_stroke(
-                    [p0, pos2(p0.x + dx, p0.y), pos2(p1.x - dx, p1.y), p1],
+                    edge_control_points(p0, p1, zoom),
                     false,
                     Color32::TRANSPARENT,
                     stroke,
@@ -406,6 +620,10 @@ impl OctansApp {
         let mut drag: Option<(NodeId, egui::Vec2)> = None;
         let mut drag_started: Option<NodeId> = None;
         let mut drag_stopped: Option<NodeId> = None;
+        // F2 inline rename: the screen-space header rect of the node being renamed (drawn after
+        // the loop so `self` is freely mutable). Double-clicking a plain node's title arms it too.
+        let mut rename_header: Option<egui::Rect> = None;
+        let mut dbl_rename: Option<usize> = None;
         let mut inline_edits: Vec<(NodeId, String, &'static str, crate::inspector::SocketVal)> =
             Vec::new();
         // On-node value edits `(node, field, new json)` — Blender-style editable values shown on
@@ -551,19 +769,25 @@ impl OctansApp {
                 .get(&vn.id.0)
                 .map(|s| s.as_str())
                 .unwrap_or_else(|| short(&vn.label));
-            painter.text(
-                cam.to_screen(pos2(wr.left() + 6.0, wr.top() + 3.0), origin),
-                Align2::LEFT_TOP,
-                format!(
-                    "{}{}{} #{}",
-                    if faulted { "⚠ " } else { "" },
-                    if muted { "🔇 " } else { "" },
-                    title,
-                    vn.id.0
-                ),
-                title_font.clone(),
-                Color32::from_gray(235),
-            );
+            // While this node is being renamed (F2), leave the title cell blank — the floating
+            // TextEdit is drawn over the header after the loop.
+            if self.rename_active.as_ref().map(|(id, _)| *id) == Some(vn.id.0) {
+                rename_header = Some(header);
+            } else {
+                painter.text(
+                    cam.to_screen(pos2(wr.left() + 6.0, wr.top() + 3.0), origin),
+                    Align2::LEFT_TOP,
+                    format!(
+                        "{}{}{} #{}",
+                        if faulted { "⚠ " } else { "" },
+                        if muted { "🔇 " } else { "" },
+                        title,
+                        vn.id.0
+                    ),
+                    title_font.clone(),
+                    Color32::from_gray(235),
+                );
+            }
 
             // Composite CONTAINER: tab strip under the title + the branch body drawn inside.
             if let Some(cd) = self.containers.get(&vn.id.0) {
@@ -882,7 +1106,12 @@ impl OctansApp {
                 }
                 let wy = wr.top() + self.pins_top(vn.id.0) + (j as f32 + 0.5) * PIN_ROW;
                 let pin = cam.to_screen(pos2(wr.left(), wy), origin);
-                painter.circle_filled(pin, 3.5 * zoom, value_color(p.ty_id));
+                let hl = self.pin_highlight(vn.id, &p.name, true);
+                painter.circle_filled(
+                    pin,
+                    if hl.is_some() { 5.0 } else { 3.5 } * zoom,
+                    hl.unwrap_or_else(|| value_color(p.ty_id)),
+                );
                 let wired = self
                     .view
                     .edges
@@ -908,14 +1137,31 @@ impl OctansApp {
                         pin_font.clone(),
                         Color32::from_gray(190),
                     );
-                    let w = 68.0 * zoom;
-                    let field = egui::Rect::from_min_size(
-                        cam.to_screen(pos2(wr.right() - 8.0, wy), origin)
-                            - egui::vec2(w, 8.0 * zoom),
-                        egui::vec2(w, 16.0 * zoom),
+                    // Place the value field on the LEFT (input) side of the row, right after the
+                    // socket name, and cap it before any output label sharing this row: inputs are
+                    // edited on the left, outputs read on the right, so the two no longer overlap.
+                    // (The old right-anchored field collided with the output's right-aligned label
+                    // whenever an unconnected input and an output landed on the same row.)
+                    let char_w = 6.0; // ~monospace advance in world units at this font size
+                    let name_w = p.name.chars().count() as f32 * char_w;
+                    let field_l = wr.left() + 8.0 + name_w + 6.0;
+                    let out_here = if hide_outputs { None } else { vn.outputs.get(j) };
+                    let field_r = match out_here {
+                        Some(o) => {
+                            let ow =
+                                format!("{}: {}", o.name, o.ty).chars().count() as f32 * char_w;
+                            (wr.right() - 10.0 - ow - 6.0).max(field_l + 24.0)
+                        }
+                        None => wr.right() - 8.0,
+                    };
+                    let fl = cam.to_screen(pos2(field_l, wy), origin);
+                    let fr = cam.to_screen(pos2(field_r, wy), origin);
+                    let field = egui::Rect::from_min_max(
+                        pos2(fl.x, fl.y - 8.0 * zoom),
+                        pos2(fr.x, fl.y + 8.0 * zoom),
                     );
                     let mut edited = val;
-                    let changed = match &mut edited {
+                    let changed = zoomed_widget(ui, zoom, |ui| match &mut edited {
                         crate::inspector::SocketVal::F(x) => {
                             ui.put(field, egui::DragValue::new(x).speed(0.05)).changed()
                         }
@@ -928,7 +1174,7 @@ impl OctansApp {
                         crate::inspector::SocketVal::B(x) => {
                             ui.put(field, egui::Checkbox::without_text(x)).changed()
                         }
-                    };
+                    });
                     if changed {
                         inline_edits.push((vn.id, p.name.to_string(), p.ty_id, edited));
                     }
@@ -948,7 +1194,12 @@ impl OctansApp {
                 }
                 let wy = wr.top() + self.pins_top(vn.id.0) + (j as f32 + 0.5) * PIN_ROW;
                 let pin = cam.to_screen(pos2(wr.right(), wy), origin);
-                painter.circle_filled(pin, 3.5 * zoom, value_color(p.ty_id));
+                let hl = self.pin_highlight(vn.id, &p.name, false);
+                painter.circle_filled(
+                    pin,
+                    if hl.is_some() { 5.0 } else { 3.5 } * zoom,
+                    hl.unwrap_or_else(|| value_color(p.ty_id)),
+                );
                 painter.text(
                     cam.to_screen(pos2(wr.right() - 10.0, wy), origin),
                     Align2::RIGHT_CENTER,
@@ -956,6 +1207,39 @@ impl OctansApp {
                     pin_font.clone(),
                     Color32::from_gray(190),
                 );
+            }
+
+            // Grey virtual socket (Blender's empty trailing socket) — dragging a wire to/from it
+            // materialises a new port. Group Input: trailing OUTPUT; Group Output: trailing INPUT.
+            if !collapsed && (hide_inputs || hide_outputs) {
+                let grey = Color32::from_gray(120);
+                if hide_inputs {
+                    let wy =
+                        wr.top() + self.pins_top(vn.id.0) + (vn.outputs.len() as f32 + 0.5) * PIN_ROW;
+                    let pin = cam.to_screen(pos2(wr.right(), wy), origin);
+                    let hl = self.pin_highlight(vn.id, VIRTUAL_PORT, false);
+                    painter.circle_stroke(pin, 3.5 * zoom, Stroke::new(1.5 * zoom, grey));
+                    painter.text(
+                        cam.to_screen(pos2(wr.right() - 10.0, wy), origin),
+                        Align2::RIGHT_CENTER,
+                        "＋",
+                        pin_font.clone(),
+                        hl.unwrap_or(grey),
+                    );
+                } else {
+                    let wy =
+                        wr.top() + self.pins_top(vn.id.0) + (vn.inputs.len() as f32 + 0.5) * PIN_ROW;
+                    let pin = cam.to_screen(pos2(wr.left(), wy), origin);
+                    let hl = self.pin_highlight(vn.id, VIRTUAL_PORT, true);
+                    painter.circle_stroke(pin, 3.5 * zoom, Stroke::new(1.5 * zoom, grey));
+                    painter.text(
+                        cam.to_screen(pos2(wr.left() + 10.0, wy), origin),
+                        Align2::LEFT_CENTER,
+                        "＋",
+                        pin_font.clone(),
+                        hl.unwrap_or(grey),
+                    );
+                }
             }
 
             // On-node value fields (Blender edits scalar values right on the node): render each
@@ -967,20 +1251,30 @@ impl OctansApp {
                     let ptop = wr.top() + self.pins_top(vn.id.0) + n_pins as f32 * PIN_ROW;
                     for (k, (name, kind, cur)) in params.iter().enumerate() {
                         let wy = ptop + (k as f32 + 0.5) * PIN_ROW;
-                        painter.text(
-                            cam.to_screen(pos2(wr.left() + 8.0, wy), origin),
-                            Align2::LEFT_CENTER,
-                            name,
-                            pin_font.clone(),
-                            Color32::from_gray(190),
-                        );
-                        let w = 62.0 * zoom;
-                        let field = egui::Rect::from_min_size(
-                            cam.to_screen(pos2(wr.right() - 8.0, wy), origin)
-                                - egui::vec2(w, 8.0 * zoom),
-                            egui::vec2(w, 16.0 * zoom),
-                        );
-                        match kind {
+                        let is_enum = matches!(kind, octans_core::ParamKind::Enum { .. });
+                        // Enum (operation) dropdowns fill the whole row like Blender's Math node
+                        // header — no left label. Scalars keep a left name + a right-aligned box.
+                        let field = if is_enum {
+                            egui::Rect::from_min_max(
+                                cam.to_screen(pos2(wr.left() + 8.0, wy - 8.0), origin),
+                                cam.to_screen(pos2(wr.right() - 8.0, wy + 8.0), origin),
+                            )
+                        } else {
+                            painter.text(
+                                cam.to_screen(pos2(wr.left() + 8.0, wy), origin),
+                                Align2::LEFT_CENTER,
+                                name,
+                                pin_font.clone(),
+                                Color32::from_gray(190),
+                            );
+                            let w = 62.0 * zoom;
+                            egui::Rect::from_min_size(
+                                cam.to_screen(pos2(wr.right() - 8.0, wy), origin)
+                                    - egui::vec2(w, 8.0 * zoom),
+                                egui::vec2(w, 16.0 * zoom),
+                            )
+                        };
+                        zoomed_widget(ui, zoom, |ui| match kind {
                             octans_core::ParamKind::Bool => {
                                 let mut b = cur.as_bool().unwrap_or(false);
                                 if ui
@@ -1010,8 +1304,26 @@ impl OctansApp {
                                     param_edits.push((vn.id.0, name.clone(), serde_json::json!(v)));
                                 }
                             }
+                            octans_core::ParamKind::Enum { options } => {
+                                let curs = cur.as_str().unwrap_or("").to_string();
+                                ui.allocate_new_ui(egui::UiBuilder::new().max_rect(field), |ui| {
+                                    if let Some(picked) = crate::params::enum_dropdown(
+                                        ui,
+                                        ("on-node-op", vn.id.0, name.as_str()),
+                                        &curs,
+                                        options,
+                                        field.width(),
+                                    ) {
+                                        param_edits.push((
+                                            vn.id.0,
+                                            name.clone(),
+                                            serde_json::json!(picked),
+                                        ));
+                                    }
+                                });
+                            }
                             _ => {}
-                        }
+                        });
                     }
                 }
             }
@@ -1125,13 +1437,20 @@ impl OctansApp {
                     "collapse to a plain node"
                 });
             }
-            if resp.drag_started() {
+            // Double-clicking a plain node (composites open on double-click, handled above) starts
+            // an inline rename, matching Blender's F2/double-click-to-rename.
+            if !self.composite_branches.contains_key(&vn.id.0) && resp.double_clicked() {
+                dbl_rename = Some(vn.id.0);
+            }
+            // Node drag is a PRIMARY-button gesture (a right/middle drag over a node is a knife or
+            // lazy-connect, not a move).
+            if resp.drag_started_by(egui::PointerButton::Primary) {
                 drag_started = Some(vn.id);
             }
-            if resp.dragged() {
+            if resp.dragged_by(egui::PointerButton::Primary) {
                 drag = Some((vn.id, resp.drag_delta()));
             }
-            if resp.drag_stopped() {
+            if resp.drag_stopped_by(egui::PointerButton::Primary) {
                 drag_stopped = Some(vn.id);
             }
             if resp.clicked() {
@@ -1192,6 +1511,51 @@ impl OctansApp {
                         }
                     }
                 });
+            }
+        }
+
+        // A double-click on a plain node armed a rename; open it (unless one's already open).
+        if let Some(id) = dbl_rename {
+            if self.rename_active.is_none() {
+                let cur = self.node_labels.get(&id).cloned().unwrap_or_default();
+                self.rename_active = Some((id, cur));
+            }
+        }
+        // Inline rename box (F2 / double-click): a TextEdit floating over the node's header.
+        // Enter or a click elsewhere commits; Esc cancels. An empty name clears the custom label.
+        if let Some(hdr) = rename_header {
+            if let Some((id, mut draft)) = self.rename_active.take() {
+                let esc = ui.input(|i| i.key_pressed(egui::Key::Escape));
+                // A rename is a transient text entry, so keep it READABLE at any zoom: floor its
+                // scale (so the font doesn't shrink into an unusable sliver at low zoom) and give
+                // the box a matching minimum size (the raw header rect can be a few px tall when
+                // zoomed far out). At normal/high zoom it tracks the node like the value fields.
+                let rzoom = zoom.max(0.8);
+                let rhdr = egui::Rect::from_min_size(
+                    hdr.min,
+                    egui::vec2(hdr.width().max(90.0 * rzoom), TITLE_H * rzoom),
+                );
+                let field = zoomed_widget(ui, rzoom, |ui| {
+                    ui.put(
+                        rhdr,
+                        egui::TextEdit::singleline(&mut draft)
+                            .font(egui::TextStyle::Monospace)
+                            .hint_text("name"),
+                    )
+                });
+                field.request_focus();
+                let enter = field.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
+                if esc {
+                    // cancel — discard the draft, keep the old label
+                } else if enter || field.lost_focus() {
+                    if draft.trim().is_empty() {
+                        self.node_labels.remove(&id);
+                    } else {
+                        self.node_labels.insert(id, draft);
+                    }
+                } else {
+                    self.rename_active = Some((id, draft));
+                }
             }
         }
 
@@ -1265,14 +1629,28 @@ impl OctansApp {
 
         // Apply selection after the loop. Shift-click toggles membership in the multi-selection
         // (for capture-as-template); a plain click single-selects (inspector) and resets the set.
-        if let Some(id) = clicked {
+        if let Some(id) = clicked.filter(|_| !grabbing) {
             // Skip container selection when the click actually landed on an inner body node or a
             // branch tab (handled separately) — otherwise select/toggle as usual.
             if body_click.is_none() && tab_click.is_none() {
                 self.iface_selected = false;
                 self.body_sel = None;
                 self.body_param_edit = None;
-                if ui.input(|i| i.modifiers.shift) {
+                let (mshift, mctrl) = ui.input(|i| (i.modifiers.shift, i.modifiers.command));
+                if mctrl && mshift {
+                    // Node Wrangler "Link to Viewer" (Ctrl+Shift+Click): one-click preview of any
+                    // node's output. Octans has no separate Viewer node, so pin the inline output
+                    // preview and open the inspector on it (repeat to unpin). The preview reserves
+                    // a strip, so relayout to grow the box.
+                    if !self.previewed.remove(&id.0) {
+                        self.previewed.insert(id.0);
+                    }
+                    self.selected = Some(id);
+                    self.sel_set.clear();
+                    self.sel_set.insert(id.0);
+                    self.show_right_panel = true;
+                    self.relayout();
+                } else if mshift {
                     if !self.sel_set.remove(&id.0) {
                         self.sel_set.insert(id.0);
                     }
@@ -1298,7 +1676,7 @@ impl OctansApp {
         }
         // Apply a node drag: move it in world space and remember the manual position. The whole
         // drag is recorded as ONE undoable MoveNode (captured at start, pushed at stop).
-        if let Some(id) = drag_started {
+        if let Some(id) = drag_started.filter(|_| drag_free) {
             // The move group: the whole multi-selection if the grabbed node is in it, else just
             // the grabbed node.
             let members: Vec<usize> = if self.sel_set.contains(&id.0) && self.sel_set.len() > 1 {
@@ -1312,7 +1690,7 @@ impl OctansApp {
                 .collect();
             self.drag_start = Some((id.0, before));
         }
-        if let Some((_, d)) = drag {
+        if let Some((_, d)) = drag.filter(|_| drag_free) {
             let snap = ui.input(|i| i.modifiers.command); // Ctrl-drag snaps to grid (Blender)
             if let Some((_, members)) = self.drag_start.clone() {
                 for (m, _) in members {
@@ -1328,7 +1706,7 @@ impl OctansApp {
                 }
             }
         }
-        if let Some(id) = drag_stopped {
+        if let Some(id) = drag_stopped.filter(|_| drag_free) {
             if let Some((sid, before)) = self.drag_start.take() {
                 if sid == id.0 {
                     // A lone node dropped ONTO a container absorbs into its body (Blender: drag a
@@ -1453,12 +1831,17 @@ impl OctansApp {
                 egui::Id::new(("outpin", nid, port)),
                 egui::Sense::drag(),
             );
+            if resp.drag_started() {
+                // Highlight compatible INPUT sockets while dragging from this output.
+                self.drag_src = Some((NodeId(*nid), port.clone(), true));
+            }
             if resp.dragged() {
                 if let Some(cur) = resp.interact_pointer_pos() {
                     rubber = Some((p, cur));
                 }
             }
             if resp.drag_stopped() {
+                self.drag_src = None;
                 if let Some(cur) = resp.interact_pointer_pos() {
                     // nearest input pin within reach
                     let mut best: Option<(usize, String, f32)> = None;
@@ -1499,7 +1882,13 @@ impl OctansApp {
                     .map(|e| (e.from, e.from_port.to_string()));
                 if let Some((s, sp)) = src {
                     self.disconnect_edit(NodeId(*nid), port);
+                    // Moving a grabbed link: its free end seeks an INPUT, so highlight compatible
+                    // inputs against the link's (output) source.
+                    self.drag_src = Some((s, sp.clone(), true));
                     self.wire_grab = Some((s, sp));
+                } else {
+                    // Empty input drag: seeking a SOURCE output, so highlight compatible outputs.
+                    self.drag_src = Some((NodeId(*nid), port.clone(), false));
                 }
             }
             if resp.dragged() {
@@ -1514,6 +1903,7 @@ impl OctansApp {
                 }
             }
             if resp.drag_stopped() {
+                self.drag_src = None;
                 if let Some(cur) = resp.interact_pointer_pos() {
                     // nearest INPUT pin within reach (where the link lands)
                     let mut best_in: Option<(usize, String, f32)> = None;
@@ -1579,22 +1969,52 @@ impl OctansApp {
             ));
         }
         if let Some((fnode, fport, tnode, tport)) = connect {
-            self.try_connect(fnode, &fport, tnode, &tport);
+            if fport == VIRTUAL_PORT || tport == VIRTUAL_PORT {
+                self.connect_via_virtual(fnode, &fport, tnode, &tport);
+            } else {
+                self.try_connect(fnode, &fport, tnode, &tport);
+            }
         }
         if let Some((tnode, tport)) = disconnect {
             self.disconnect_edit(tnode, &tport);
         }
 
-        // Knife stroke: draw it, and on release sever every wire whose pin-to-pin segment it
-        // crosses (approximating beziers by the straight segment — same as Blender's cut).
+        // Lazy-connect (Alt+RMB): draw a guide from the source node to the cursor while dragging;
+        // on release, wire the source to whatever node is under the cursor.
+        if let Some(src) = self.lazy_connect {
+            if let Some(sr) = self.layout.rects.get(src) {
+                let from = cam.to_screen_rect(*sr, origin).center();
+                if let Some(cur) = resp
+                    .hover_pos()
+                    .or_else(|| ui.input(|i| i.pointer.hover_pos()))
+                {
+                    painter.line_segment(
+                        [from, cur],
+                        Stroke::new(2.0, Color32::from_rgb(120, 210, 240)),
+                    );
+                }
+            }
+            if resolve_lazy {
+                let target = cursor_world.and_then(|w| self.node_at_world(w));
+                self.lazy_connect = None;
+                if let Some(tgt) = target {
+                    self.lazy_connect_nodes(src, tgt);
+                }
+            }
+        }
+
+        // Knife stroke: draw it as a bright dashed slash (discoverable), and on release sever every
+        // wire whose DRAWN bezier it crosses (sampled — not the straight chord, so bowed wires cut
+        // where they visually cross).
         if self.cut_stroke.len() >= 2 {
             painter.add(egui::Shape::line(
                 self.cut_stroke.clone(),
-                Stroke::new(1.5, Color32::from_rgb(230, 90, 90)),
+                Stroke::new(2.5, Color32::from_rgb(240, 80, 80)),
             ));
         }
         if resolve_cut {
             let stroke = std::mem::take(&mut self.cut_stroke);
+            self.knife_arm = false;
             let mut cuts: Vec<(NodeId, String)> = Vec::new();
             for e in &self.view.edges {
                 let (Some(&a), Some(&b)) = (
@@ -1603,10 +2023,7 @@ impl OctansApp {
                 ) else {
                     continue;
                 };
-                let crossed = stroke
-                    .windows(2)
-                    .any(|w| segments_intersect(w[0], w[1], a, b));
-                if crossed {
+                if stroke_crosses_edge(&stroke, a, b, zoom) {
                     cuts.push((e.to, e.to_port.clone()));
                 }
             }
@@ -1754,6 +2171,58 @@ impl OctansApp {
         self.splice_node_into_edge(id, NodeId(f), &fp, NodeId(t), &tp)
     }
 
+    /// The wire nearest a screen point, if within a small pixel threshold — hit-tests against the
+    /// drawn cubic bezier (not the straight chord), so a right-click lands on the curve you see.
+    pub(crate) fn wire_at(
+        &self,
+        p: Pos2,
+        out_pin: &HashMap<(usize, String), Pos2>,
+        in_pin: &HashMap<(usize, String), Pos2>,
+        zoom: f32,
+    ) -> Option<(usize, String, usize, String)> {
+        let mut best: Option<(f32, usize, String, usize, String)> = None;
+        for e in &self.view.edges {
+            let (Some(&a), Some(&b)) = (
+                out_pin.get(&(e.from.0, e.from_port.clone())),
+                in_pin.get(&(e.to.0, e.to_port.clone())),
+            ) else {
+                continue;
+            };
+            let pts = sample_cubic(edge_control_points(a, b, zoom), 24);
+            let d = pts
+                .windows(2)
+                .map(|w| point_seg_dist(p, w[0], w[1]))
+                .fold(f32::INFINITY, f32::min);
+            if d < 8.0 * zoom.max(0.6) && best.as_ref().is_none_or(|(bd, ..)| d < *bd) {
+                best = Some((d, e.from.0, e.from_port.clone(), e.to.0, e.to_port.clone()));
+            }
+        }
+        best.map(|(_, f, fp, t, tp)| (f, fp, t, tp))
+    }
+
+    /// Insert a reroute node on an existing wire (Blender's right-click-link ▸ Insert Reroute):
+    /// add the node at `world`, splice it in, all as ONE undo step.
+    pub(crate) fn insert_reroute_on_edge(
+        &mut self,
+        from: NodeId,
+        fp: &str,
+        to: NodeId,
+        tp: &str,
+        world: Pos2,
+    ) {
+        let cfg = self
+            .port_type(from, fp, false)
+            .map(|t| serde_json::json!({ "elem": t.id }))
+            .unwrap_or_else(|| serde_json::json!({}));
+        self.batched(|app| {
+            if let Some(id) = app.add_node_with_config("octans.core.reroute", cfg) {
+                app.manual_pos.insert(id.0, world);
+                app.splice_node_into_edge(id, from, fp, to, tp);
+            }
+        });
+        self.rebuild_after_edit();
+    }
+
     /// Graph surgery for splice: replace the wire `from→to` with `from→id` and `id→to`, using
     /// `id`'s first type-compatible ports. Records one Compound. Testable without the canvas.
     pub(crate) fn splice_node_into_edge(
@@ -1766,6 +2235,22 @@ impl OctansApp {
     ) -> bool {
         if id == fromn || id == ton {
             return false;
+        }
+        // A reroute adapts to the wire it's dropped on (the palette reroute is hardcoded f64, so
+        // otherwise it could only splice f64 wires). Rebuild it with the wire's element type.
+        if self.graph.node(id).map(|n| n.node_type()) == Some("octans.core.reroute") {
+            if let Some(ty) = self
+                .graph
+                .node(fromn)
+                .and_then(|n| n.outputs().into_iter().find(|p| p.name == fp).map(|p| p.ty))
+            {
+                if let Some(nn) = self
+                    .node_registry
+                    .build("octans.core.reroute", &serde_json::json!({ "elem": ty.id }))
+                {
+                    self.graph.replace_node(id, nn);
+                }
+            }
         }
         let in_port = self.graph.node(id).and_then(|n| {
             n.inputs()
@@ -1882,6 +2367,42 @@ impl OctansApp {
         }
     }
 
+    /// The right-click-on-a-wire context menu (Blender's link menu): Insert Reroute / Delete Link.
+    pub(crate) fn wire_menu_window(&mut self, ctx: &egui::Context) {
+        let Some((screen, world, f, fp, t, tp)) = self.wire_menu.clone() else {
+            return;
+        };
+        let mut open = true;
+        let mut action: Option<&str> = None;
+        egui::Window::new("link")
+            .open(&mut open)
+            .fixed_pos(screen)
+            .collapsible(false)
+            .resizable(false)
+            .title_bar(false)
+            .show(ctx, |ui| {
+                ui.set_max_width(160.0);
+                if ui.button("＋ insert reroute").clicked() {
+                    action = Some("reroute");
+                }
+                if ui.button("✂ delete link").clicked() {
+                    action = Some("delete");
+                }
+            });
+        match action {
+            Some("reroute") => {
+                self.insert_reroute_on_edge(NodeId(f), &fp, NodeId(t), &tp, world);
+                self.wire_menu = None;
+            }
+            Some("delete") => {
+                self.disconnect_edit(NodeId(t), &tp);
+                self.wire_menu = None;
+            }
+            _ if !open => self.wire_menu = None,
+            _ => {}
+        }
+    }
+
     /// The Shift+A / right-click searchable add-menu — nodes land at the cursor (Blender-style).
     /// When a link-drag opened it (`pending_wire`), the list is filtered to compatible nodes and
     /// the chosen node is auto-wired.
@@ -1897,7 +2418,9 @@ impl OctansApp {
             Some(crate::PendingWire::ToInput(_, _, ty)) => Some((ty.clone(), false)),
             None => None,
         };
-        let mut chosen: Option<&'static str> = None;
+        // The pick: (type_id, optional (enum field, option)) — the option preset adds e.g. a Math
+        // node already in `sin` mode (Blender's search behavior).
+        let mut chosen: Option<(&'static str, Option<(&'static str, String)>)> = None;
         let mut open = true;
         let title = if filter_ty.is_some() {
             "add + connect"
@@ -1909,7 +2432,7 @@ impl OctansApp {
             .fixed_pos(screen)
             .collapsible(false)
             .resizable(false)
-            .default_width(240.0)
+            .default_width(260.0)
             .show(ctx, |ui| {
                 let compatible = |c: &octans_core::NodeClass| -> bool {
                     match &filter_ty {
@@ -1921,44 +2444,82 @@ impl OctansApp {
                 search.request_focus();
                 let filter = self.add_menu_filter.to_lowercase();
                 if filter.is_empty() && filter_ty.is_none() {
-                    // Blender-style: one submenu per category.
+                    // Blender-style nested menu: category ▸ node ▸ (operation). Nodes with an enum
+                    // param get a submenu of their operations plus a plain "(default)" entry.
                     for (category, classes) in self.catalog.by_category() {
                         ui.menu_button(category, |ui| {
                             for c in classes {
-                                if ui.button(&c.display_name).clicked() {
-                                    chosen = Some(c.type_id);
+                                if let Some((field, options)) = c.enums.first() {
+                                    let field = *field;
+                                    ui.menu_button(&c.display_name, |ui| {
+                                        if ui.button("＋ default").clicked() {
+                                            chosen = Some((c.type_id, None));
+                                            ui.close_menu();
+                                        }
+                                        ui.separator();
+                                        add_op_entries(ui, options, |op| {
+                                            chosen = Some((c.type_id, Some((field, op))));
+                                        });
+                                    });
+                                } else if ui.button(&c.display_name).clicked() {
+                                    chosen = Some((c.type_id, None));
                                     ui.close_menu();
                                 }
                             }
                         });
                     }
                 } else {
-                    // Searching or link-drag: flat filtered list.
+                    // Searching or link-drag: flat filtered list. A node matches by its own name,
+                    // OR (smart-add) by one of its operation options — "sin" → "math · Math (Sin)".
                     egui::ScrollArea::vertical()
-                        .max_height(300.0)
+                        .max_height(320.0)
                         .show(ui, |ui| {
                             for (category, classes) in self.catalog.by_category() {
                                 for c in classes {
                                     if !compatible(c) {
                                         continue;
                                     }
-                                    if !filter.is_empty()
-                                        && !c.display_name.contains(&filter)
-                                        && !c.type_id.contains(&filter)
-                                    {
-                                        continue;
+                                    let name_hit = filter.is_empty()
+                                        || c.display_name.contains(&filter)
+                                        || c.type_id.contains(&filter);
+                                    if name_hit {
+                                        let label = format!("{category} · {}", c.display_name);
+                                        if ui.selectable_label(false, label).clicked() {
+                                            chosen = Some((c.type_id, None));
+                                        }
                                     }
-                                    let label = format!("{category} · {}", c.display_name);
-                                    if ui.selectable_label(false, label).clicked() {
-                                        chosen = Some(c.type_id);
+                                    // operation-preset matches (only when actually searching)
+                                    if !filter.is_empty() {
+                                        if let Some((field, options)) = c.enums.first() {
+                                            let field = *field;
+                                            for &op in options {
+                                                if op.contains(&filter) {
+                                                    let label = format!(
+                                                        "{category} · {} ({})",
+                                                        c.display_name,
+                                                        crate::params::pretty_op(op)
+                                                    );
+                                                    if ui.selectable_label(false, label).clicked() {
+                                                        chosen = Some((
+                                                            c.type_id,
+                                                            Some((field, op.to_string())),
+                                                        ));
+                                                    }
+                                                }
+                                            }
+                                        }
                                     }
                                 }
                             }
                         });
                 }
             });
-        if let Some(type_id) = chosen {
-            if let Some(id) = self.add_node_from_catalog(type_id) {
+        if let Some((type_id, preset)) = chosen {
+            let added = match preset {
+                Some((field, op)) => self.add_node_preset(type_id, field, &op),
+                None => self.add_node_from_catalog(type_id),
+            };
+            if let Some(id) = added {
                 self.manual_pos.insert(id.0, world);
                 self.auto_connect_pending(id);
                 self.relayout();
@@ -1976,6 +2537,32 @@ impl OctansApp {
     }
 }
 
+/// Render a node's operation options inside its add-menu submenu — grouped into Blender categories
+/// (weak headers) for the big math families, else a flat list — calling `pick(op)` on click.
+fn add_op_entries(ui: &mut egui::Ui, options: &[&'static str], mut pick: impl FnMut(String)) {
+    match crate::params::categorized(options) {
+        Some(groups) => {
+            for (cat, ops) in groups {
+                ui.weak(cat);
+                for op in ops {
+                    if ui.button(crate::params::pretty_op(&op)).clicked() {
+                        pick(op);
+                        ui.close_menu();
+                    }
+                }
+            }
+        }
+        None => {
+            for &op in options {
+                if ui.button(crate::params::pretty_op(op)).clicked() {
+                    pick(op.to_string());
+                    ui.close_menu();
+                }
+            }
+        }
+    }
+}
+
 /// Distance from point `p` to segment `ab` (for detecting a node dropped on a wire).
 fn point_seg_dist(p: Pos2, a: Pos2, b: Pos2) -> f32 {
     let ab = b - a;
@@ -1986,6 +2573,61 @@ fn point_seg_dist(p: Pos2, a: Pos2, b: Pos2) -> f32 {
     let t = ((p - a).dot(ab) / len2).clamp(0.0, 1.0);
     let proj = a + ab * t;
     (p - proj).length()
+}
+
+/// The control points of the wire bezier drawn between an output pin `p0` and input pin `p1` —
+/// the SINGLE source of truth for both drawing and hit-testing (so the knife cuts the curve the
+/// user actually sees, not the straight chord).
+pub(crate) fn edge_control_points(p0: Pos2, p1: Pos2, zoom: f32) -> [Pos2; 4] {
+    let dx = ((p1.x - p0.x).abs() * 0.5).max(30.0 * zoom);
+    [p0, pos2(p0.x + dx, p0.y), pos2(p1.x - dx, p1.y), p1]
+}
+
+/// Sample a cubic bezier into `n` straight segments (`n+1` points) for hit-testing.
+fn sample_cubic(c: [Pos2; 4], n: usize) -> Vec<Pos2> {
+    (0..=n)
+        .map(|i| {
+            let t = i as f32 / n as f32;
+            let u = 1.0 - t;
+            let w = [u * u * u, 3.0 * u * u * t, 3.0 * u * t * t, t * t * t];
+            pos2(
+                w[0] * c[0].x + w[1] * c[1].x + w[2] * c[2].x + w[3] * c[3].x,
+                w[0] * c[0].y + w[1] * c[1].y + w[2] * c[2].y + w[3] * c[3].y,
+            )
+        })
+        .collect()
+}
+
+/// Does the polyline `stroke` cross the wire bezier between `p0` and `p1`? Samples the same curve
+/// that's drawn and tests each cut segment against each bezier segment.
+fn stroke_crosses_edge(stroke: &[Pos2], p0: Pos2, p1: Pos2, zoom: f32) -> bool {
+    let curve = sample_cubic(edge_control_points(p0, p1, zoom), 14);
+    stroke.windows(2).any(|s| {
+        curve
+            .windows(2)
+            .any(|c| segments_intersect(s[0], s[1], c[0], c[1]))
+    })
+}
+
+/// Put an interactive widget on the canvas with its text + spacing scaled to `zoom`. `ui.put`
+/// forces the widget into a zoom-scaled RECT, but egui widgets still lay out their contents
+/// (number/label font, checkbox icon, button padding) at the fixed default style — so at 2× zoom
+/// the box grows while the digits stay tiny. Scoping a scaled style makes the contents track the
+/// canvas scale. Identity at zoom 1.0.
+fn zoomed_widget<R>(ui: &mut egui::Ui, zoom: f32, add: impl FnOnce(&mut egui::Ui) -> R) -> R {
+    ui.scope(|ui| {
+        let s = ui.style_mut();
+        for font in s.text_styles.values_mut() {
+            font.size = (font.size * zoom).max(4.0);
+        }
+        s.spacing.interact_size *= zoom;
+        s.spacing.button_padding *= zoom;
+        s.spacing.icon_width *= zoom;
+        s.spacing.icon_width_inner *= zoom;
+        s.spacing.icon_spacing *= zoom;
+        add(ui)
+    })
+    .inner
 }
 
 /// Do segments p1p2 and p3p4 intersect? (orientation test — for the knife-cut crossing check.)
@@ -2049,4 +2691,23 @@ fn type_color(ty: &str) -> Color32 {
     }
     let hue = (h % 360) as f32 / 360.0;
     Color32::from(egui::ecolor::Hsva::new(hue, 0.55, 0.85, 1.0))
+}
+
+#[cfg(test)]
+mod cut_tests {
+    use super::*;
+
+    /// A vertical knife stroke drawn across the middle of a left→right wire cuts it; a stroke off
+    /// to the side (never crossing the drawn curve) does not.
+    #[test]
+    fn knife_crosses_the_drawn_bezier_not_the_chord() {
+        let p0 = pos2(0.0, 0.0);
+        let p1 = pos2(200.0, 40.0);
+        // vertical slash near the wire's midpoint (offset off the exact sample vertices)
+        let across = [pos2(90.0, -40.0), pos2(90.0, 80.0)];
+        assert!(stroke_crosses_edge(&across, p0, p1, 1.0), "slash cuts the wire");
+        // a stroke well below both endpoints never touches the curve
+        let miss = [pos2(0.0, 300.0), pos2(200.0, 300.0)];
+        assert!(!stroke_crosses_edge(&miss, p0, p1, 1.0), "far stroke misses");
+    }
 }

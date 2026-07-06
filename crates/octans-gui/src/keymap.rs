@@ -40,6 +40,24 @@ pub enum KeyAction {
     Find,
     Undo,
     Redo,
+    /// Grow the selection to the whole connected island (Blender's L).
+    SelectLinked,
+    /// Frame the viewport on the current selection (Blender's Numpad-Period).
+    ViewSelected,
+    /// Rename the active node inline (Blender's F2).
+    Rename,
+    /// Arm box-select: the next canvas drag rubber-bands (replace) instead of panning (Blender's B).
+    BoxSelect,
+    /// Keyboard grab/move the selection (Blender's G).
+    Grab,
+    /// Delete the selection but reconnect its through-wire (Blender's Ctrl+X dissolve).
+    Dissolve,
+    /// Arm the knife: the next left-drag cuts crossed wires (Blender's K; also Ctrl+RMB).
+    Knife,
+    /// Open the searchable add-node menu at the viewport centre (Blender's F3 operator search).
+    Search,
+    /// Inline a selected group composite's body into the parent graph (Blender's Ctrl+Alt+G).
+    Ungroup,
 }
 
 #[derive(Clone)]
@@ -165,6 +183,55 @@ pub fn default_keymap() -> Vec<Keybind> {
         kb(Z, (true, false, false), Undo, "undo"),
         kb(Z, (true, true, false), Redo, "redo"),
         kb(Y, (true, false, false), Redo, "redo"),
+        kb(
+            L,
+            (false, false, false),
+            SelectLinked,
+            "select linked (grow to the connected island)",
+        ),
+        kb(
+            Period,
+            (false, false, false),
+            ViewSelected,
+            "frame the view on the selection",
+        ),
+        kb(F2, (false, false, false), Rename, "rename the active node"),
+        kb(
+            B,
+            (false, false, false),
+            BoxSelect,
+            "box-select: next drag rubber-bands",
+        ),
+        kb(
+            G,
+            (false, false, false),
+            Grab,
+            "grab/move the selection (X/Y to lock axis)",
+        ),
+        kb(
+            X,
+            (true, false, false),
+            Dissolve,
+            "delete selected but reconnect its wire",
+        ),
+        kb(
+            K,
+            (false, false, false),
+            Knife,
+            "knife: next drag cuts crossed wires (or Ctrl+RMB)",
+        ),
+        kb(
+            F3,
+            (false, false, false),
+            Search,
+            "search & add a node (type to filter; picks land in view)",
+        ),
+        kb(
+            G,
+            (true, false, true),
+            Ungroup,
+            "ungroup: inline the selected group's body into the graph",
+        ),
     ]
 }
 
@@ -175,6 +242,45 @@ impl OctansApp {
     pub(crate) fn handle_keys(&mut self, ctx: &egui::Context) {
         if ctx.wants_keyboard_input() {
             return;
+        }
+        // During a modal grab (G), the keyboard belongs to the move (X/Y axis lock, Enter/Esc) —
+        // handled in `tick_grab`. Suppress the global keymap so e.g. X doesn't delete the nodes
+        // being moved. Also suppress while an inline rename is capturing text.
+        if self.move_mode.is_some() || self.rename_active.is_some() {
+            return;
+        }
+        // egui-winit turns Ctrl+C / Ctrl+V / Ctrl+X into Copy / Paste / Cut EVENTS and swallows the
+        // raw key press, so the keymap's Ctrl+C/V/X bindings below can never fire. Handle the
+        // events directly (only reached when no text widget wants the keyboard — see the guard
+        // above). Ctrl+X = Blender's dissolve (delete but heal the wire); Paste's OS text is
+        // ignored (we paste our in-memory subgraph).
+        let (do_copy, do_cut, paste_text) = ctx.input(|i| {
+            let (mut c, mut x, mut v) = (false, false, None);
+            for e in &i.events {
+                match e {
+                    egui::Event::Copy => c = true,
+                    egui::Event::Cut => x = true,
+                    egui::Event::Paste(s) => v = Some(s.clone()),
+                    _ => {}
+                }
+            }
+            (c, x, v)
+        });
+        if do_copy {
+            self.copy_selection();
+            // Mirror the copied subgraph to the OS clipboard so another Octans window can paste it.
+            if let Some(t) = self.clipboard_to_text() {
+                ctx.copy_text(t);
+            }
+        }
+        if do_cut {
+            self.dissolve_selection();
+        }
+        if let Some(text) = paste_text {
+            // Prefer an Octans doc from the OS clipboard (cross-window paste); otherwise fall back
+            // to whatever's in the in-memory clipboard (same-session copy).
+            self.load_clipboard_from_text(&text);
+            self.paste_clipboard();
         }
         let fired: Vec<KeyAction> = ctx.input(|i| {
             self.keymap
@@ -190,11 +296,7 @@ impl OctansApp {
         });
         for action in fired {
             match action {
-                KeyAction::DeleteSelected => {
-                    if let Some(sel) = self.selected {
-                        self.delete_node(sel);
-                    }
-                }
+                KeyAction::DeleteSelected => self.delete_selection(),
                 KeyAction::Duplicate => self.duplicate_selection(),
                 KeyAction::SelectAll => {
                     self.sel_set = self
@@ -261,6 +363,28 @@ impl OctansApp {
                 }
                 KeyAction::Undo => self.undo(),
                 KeyAction::Redo => self.redo(),
+                KeyAction::SelectLinked => self.select_linked(),
+                KeyAction::ViewSelected => self.fit_selection(),
+                KeyAction::Rename => {
+                    if let Some(sel) = self.selected {
+                        let cur = self.node_labels.get(&sel.0).cloned().unwrap_or_default();
+                        self.rename_active = Some((sel.0, cur));
+                    }
+                }
+                KeyAction::BoxSelect => self.box_arm = true,
+                KeyAction::Grab => self.begin_grab(),
+                KeyAction::Dissolve => self.dissolve_selection(),
+                KeyAction::Knife => self.knife_arm = true,
+                KeyAction::Search => {
+                    // Open the add menu near the viewport centre; the chosen node lands there.
+                    let center = self.view_center_world();
+                    let screen = (self.canvas_size * 0.5).to_pos2();
+                    self.add_menu_at = Some((screen, center));
+                    self.add_menu_filter.clear();
+                    self.pending_wire = None;
+                    self.last_cursor_world = center;
+                }
+                KeyAction::Ungroup => self.ungroup_selected(),
             }
         }
     }

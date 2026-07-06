@@ -11,9 +11,31 @@ fn main() -> eframe::Result<()> {
     .init();
     log::info!("octans-gui starting");
 
+    // OCTANS_SCENE picks the initial scene (pairs with OCTANS_SCREENSHOT to capture a specific
+    // scene): blank, tracker, diagnostics, robustness, strategy, playground, branches, loops.
+    let scene = match std::env::var("OCTANS_SCENE").as_deref() {
+        Ok("blank") => SceneKind::Blank,
+        Ok("diagnostics") => SceneKind::Diagnostics,
+        Ok("robustness") => SceneKind::Robustness,
+        Ok("strategy") => SceneKind::Strategy,
+        Ok("playground") => SceneKind::Playground,
+        Ok("branches") => SceneKind::Branches,
+        Ok("loops") => SceneKind::Loops,
+        Ok("fib") => SceneKind::Fib,
+        _ => SceneKind::Tracker,
+    };
+
+    // In screenshot mode, open fullscreen so the capture fills the monitor (large + legible). The
+    // host compositor is Hyprland (tiling), where a plain "maximized" window still tiles small, so
+    // request true fullscreen. Normal runs use the default window.
+    let mut native = eframe::NativeOptions::default();
+    if std::env::var("OCTANS_SCREENSHOT").is_ok_and(|s| !s.is_empty()) {
+        native.viewport = native.viewport.with_fullscreen(true);
+    }
+
     eframe::run_native(
         "Octans — watch it run",
-        eframe::NativeOptions::default(),
-        Box::new(|cc| Ok(Box::new(OctansApp::new(cc, SceneKind::Tracker)))),
+        native,
+        Box::new(move |cc| Ok(Box::new(OctansApp::new(cc, scene)))),
     )
 }

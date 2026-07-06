@@ -1,0 +1,30 @@
+# Tunables for the dispatcher. Edit and re-apply; the Deployment reads these as
+# env. MAX_RUNNERS is the hard cap on concurrent GPU consumption — keep it at 1
+# unless the GPU-sharing check confirms slices/MIG are available.
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: octans-runner-config
+  namespace: ili
+data:
+  GITHUB_OWNER: "IliTheButterfly"
+  GITHUB_REPO: "octans"
+  NAMESPACE: "ili"
+  MATCH_LABELS: "self-hosted,linux,gpu"
+  RUNNER_LABELS: "self-hosted,linux,gpu"
+  MAX_RUNNERS: "1"
+  GPU_COUNT: "1"
+  POLL_INTERVAL: "10"
+  JOB_TTL_SECONDS: "120"
+  JOB_DEADLINE_SECONDS: "5400"
+  # Circuit breaker: stop spawning if this many runners are created within the
+  # window while jobs stay queued (i.e. runners dying without taking work).
+  CIRCUIT_WINDOW_SECONDS: "600"
+  CIRCUIT_MAX_SPAWNS: "8"
+  RUNNER_IMAGE: "ghcr.io/ilithebutterfly/octans-linux-gpu-runner:latest"
+  # Set to the name of a docker-registry secret in `ili` if the image is private.
+  IMAGE_PULL_SECRET: ""
+  RUNNER_CPU_REQUEST: "1"
+  RUNNER_MEM_REQUEST: "2Gi"
+  RUNNER_CPU_LIMIT: "8"
+  RUNNER_MEM_LIMIT: "16Gi"

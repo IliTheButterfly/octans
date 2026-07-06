@@ -200,6 +200,7 @@ impl OctansApp {
                     octans_core::ParamKind::Bool
                         | octans_core::ParamKind::Int { .. }
                         | octans_core::ParamKind::Float { .. }
+                        | octans_core::ParamKind::Enum { .. }
                 )
             })
             .map(|f| {
@@ -213,6 +214,88 @@ impl OctansApp {
     }
 
     /// Set one config field of a node from the canvas (the on-node value fields), rebuilding the
+    /// Replace node `id`'s whole config (a full `ParamEdit`, non-coalescing) — used by batch
+    /// "copy settings to selected". Pruning invalidated wires like `set_param_field`. No-op if the
+    /// config is unchanged or the node can't be rebuilt.
+    fn apply_full_config(&mut self, id: usize, after: serde_json::Value) {
+        let Some(node) = self.graph.node(NodeId(id)) else {
+            return;
+        };
+        let type_id = node.node_type().to_string();
+        let before = node.to_json();
+        if before == after {
+            return;
+        }
+        let (ins, outs) = (node.inputs(), node.outputs());
+        let Some(new_node) = self.node_registry.build(&type_id, &after) else {
+            return;
+        };
+        let sig = |ps: &[octans_core::PortSpec]| -> Vec<(String, octans_core::TypeSpec)> {
+            ps.iter().map(|p| (p.name.to_string(), p.ty.clone())).collect()
+        };
+        let ports_changed =
+            sig(&ins) != sig(&new_node.inputs()) || sig(&outs) != sig(&new_node.outputs());
+        self.graph.replace_node(NodeId(id), new_node);
+        let dropped: Vec<crate::history::EdgeRec> = if ports_changed {
+            self.graph
+                .prune_orphan_edges(NodeId(id))
+                .into_iter()
+                .map(|(f, fp, t, tp)| (f.0, fp, t.0, tp))
+                .collect()
+        } else {
+            Vec::new()
+        };
+        self.push_edit(crate::history::EditAction::ParamEdit {
+            id,
+            type_id,
+            before,
+            after,
+            dropped_edges: dropped,
+        });
+    }
+
+    /// How many other selected nodes share the active node's type (batch-edit targets).
+    pub(crate) fn copy_settings_targets(&self) -> usize {
+        let Some(active) = self.selected else { return 0 };
+        let Some(ty) = self.graph.node(active).map(|n| n.node_type()) else {
+            return 0;
+        };
+        self.sel_set
+            .iter()
+            .filter(|&&i| i != active.0)
+            .filter(|&&i| self.graph.node(NodeId(i)).map(|n| n.node_type()) == Some(ty))
+            .count()
+    }
+
+    /// Blender's "Copy to Selected": push the active node's config onto every OTHER selected node
+    /// of the same type, as ONE undo step.
+    pub(crate) fn copy_settings_to_selected(&mut self) {
+        let Some(active) = self.selected else { return };
+        let Some(src) = self.graph.node(active) else { return };
+        let type_id = src.node_type().to_string();
+        let cfg = src.to_json();
+        let targets: Vec<usize> = self
+            .sel_set
+            .iter()
+            .copied()
+            .filter(|&i| i != active.0)
+            .filter(|&i| {
+                self.graph.node(NodeId(i)).map(|n| n.node_type()) == Some(type_id.as_str())
+            })
+            .collect();
+        if targets.is_empty() {
+            self.edit_error = Some("select 2+ nodes of the same type to copy settings".into());
+            return;
+        }
+        self.batched(|app| {
+            for t in targets {
+                app.apply_full_config(t, cfg.clone());
+            }
+        });
+        self.rebuild_after_edit();
+        self.io_status = Some("copied settings to the selection".into());
+    }
+
     /// node and recording an undoable, coalescing `ParamEdit` — mirrors the properties-panel path.
     pub(crate) fn set_param_field(&mut self, id: usize, field: &str, value: serde_json::Value) {
         let Some(node) = self.graph.node(NodeId(id)) else {
@@ -380,6 +463,18 @@ impl OctansApp {
             }
             if let Some(x) = dist {
                 self.distribute_selected(x);
+            }
+            // Batch-edit: copy the active node's settings onto same-type siblings in the selection.
+            let n_targets = self.copy_settings_targets();
+            if n_targets > 0 {
+                ui.separator();
+                if ui
+                    .button(format!("⧉ copy settings → {n_targets} same-type"))
+                    .on_hover_text("push the active node's config onto every selected node of its type")
+                    .clicked()
+                {
+                    self.copy_settings_to_selected();
+                }
             }
             ui.separator();
             ui.small("(select a single node to edit its properties)");

@@ -100,6 +100,131 @@ impl OctansApp {
         Some(dropped)
     }
 
+    /// Duplicate a placed composite (Map/Loop/Group/Switch/Strategy). Composites carry no serde
+    /// config, so the plain factory path fails ("no factory"); rebuild from the `CompositeInfo`
+    /// instead. PRIVATE zone bodies are cloned (the copy edits independently); named group
+    /// templates are shared (they're the reusable definition). Records one `AddCompositeFull`.
+    pub(crate) fn duplicate_composite(&mut self, id: usize) -> Option<NodeId> {
+        let src = self.composite_branches.get(&id)?.clone();
+        let mut branches = Vec::with_capacity(src.branches.len());
+        for b in &src.branches {
+            if self.private_bodies.contains(b) {
+                if let Some(spec) = self
+                    .templates
+                    .iter()
+                    .find(|(n, _)| n == b)
+                    .map(|(_, s)| s.clone())
+                {
+                    self.template_counter += 1;
+                    let name = format!("·zone{}", self.template_counter);
+                    self.templates.push((name.clone(), spec));
+                    self.private_bodies.insert(name.clone());
+                    branches.push(name);
+                } else {
+                    branches.push(b.clone());
+                }
+            } else {
+                branches.push(b.clone());
+            }
+        }
+        let info = CompositeInfo {
+            kind: src.kind,
+            branches,
+            count: src.count,
+            labels: src.labels,
+        };
+        let node: Box<dyn octans_core::Node> = match info.kind.as_str() {
+            "strategy" => {
+                let (node, handle) = self.build_strategy_n(&info.branches)?;
+                let nid = self.graph.add_boxed(node);
+                self.strategies.push((nid, handle));
+                self.composite_branches.insert(nid.0, info.clone());
+                self.push_edit(EditAction::AddCompositeFull { id: nid.0, info });
+                self.rebuild_after_edit();
+                return Some(nid);
+            }
+            "branch_switch" => self.build_branch_switch_n(&info.branches)?,
+            "bool_switch" => self.build_bool_switch_n(&info.branches)?,
+            kind => self.build_composite(kind, info.branches.first()?, info.count)?,
+        };
+        let nid = self.graph.add_boxed(node);
+        self.composite_branches.insert(nid.0, info.clone());
+        self.push_edit(EditAction::AddCompositeFull { id: nid.0, info });
+        self.rebuild_after_edit();
+        Some(nid)
+    }
+
+    /// Capture the composite nodes in a (sorted) selection for the clipboard: each one's slot in
+    /// the flat clipboard spec, its `CompositeInfo`, and the PRIVATE (zone) body specs it uses —
+    /// so paste can re-register those and rebuild the closure-backed node.
+    pub(crate) fn capture_clip_composites(&self, sel_sorted: &[usize]) -> Vec<crate::ClipComposite> {
+        let mut out = Vec::new();
+        for (local, &gid) in sel_sorted.iter().enumerate() {
+            if let Some(info) = self.composite_branches.get(&gid) {
+                let bodies = info
+                    .branches
+                    .iter()
+                    .filter(|b| self.private_bodies.contains(*b))
+                    .filter_map(|b| {
+                        self.templates
+                            .iter()
+                            .find(|(n, _)| n == b)
+                            .map(|(n, s)| (n.clone(), s.clone()))
+                    })
+                    .collect();
+                out.push(crate::ClipComposite {
+                    local,
+                    info: info.clone(),
+                    bodies,
+                });
+            }
+        }
+        out
+    }
+
+    /// Rebuild a clipboard composite into a fresh graph slot: re-register its private bodies under
+    /// new names, build the node, and register its bookkeeping. Returns the new id + the
+    /// `AddCompositeFull` action (for the paste Compound) — does NOT push/undo or rebuild itself.
+    pub(crate) fn instantiate_clip_composite(
+        &mut self,
+        cc: &crate::ClipComposite,
+    ) -> Option<(NodeId, EditAction)> {
+        let mut branches = Vec::with_capacity(cc.info.branches.len());
+        for b in &cc.info.branches {
+            if let Some((_, spec)) = cc.bodies.iter().find(|(n, _)| n == b) {
+                self.template_counter += 1;
+                let name = format!("·zone{}", self.template_counter);
+                self.templates.push((name.clone(), spec.clone()));
+                self.private_bodies.insert(name.clone());
+                branches.push(name);
+            } else {
+                // A named (shared) template — reference it if present, else carry a fresh copy.
+                branches.push(b.clone());
+            }
+        }
+        let info = CompositeInfo {
+            kind: cc.info.kind.clone(),
+            branches,
+            count: cc.info.count,
+            labels: cc.info.labels.clone(),
+        };
+        let node: Box<dyn octans_core::Node> = match info.kind.as_str() {
+            "strategy" => {
+                let (node, handle) = self.build_strategy_n(&info.branches)?;
+                let nid = self.graph.add_boxed(node);
+                self.strategies.push((nid, handle));
+                self.composite_branches.insert(nid.0, info.clone());
+                return Some((nid, EditAction::AddCompositeFull { id: nid.0, info }));
+            }
+            "branch_switch" => self.build_branch_switch_n(&info.branches)?,
+            "bool_switch" => self.build_bool_switch_n(&info.branches)?,
+            kind => self.build_composite(kind, info.branches.first()?, info.count)?,
+        };
+        let nid = self.graph.add_boxed(node);
+        self.composite_branches.insert(nid.0, info.clone());
+        Some((nid, EditAction::AddCompositeFull { id: nid.0, info }))
+    }
+
     /// Apply an edited `CompositeInfo` to a placed composite, undoably.
     pub(crate) fn apply_composite_edit(&mut self, id: usize, after: CompositeInfo) {
         let Some(before) = self.composite_branches.get(&id).cloned() else {
@@ -178,7 +303,7 @@ impl OctansApp {
         if octans_core::GroupTemplate::from_spec(
             &tname,
             after_spec.clone(),
-            self.node_registry.clone(),
+            self.lowering_factories(),
             self.graph.registry(),
         )
         .is_err()
@@ -414,6 +539,7 @@ impl OctansApp {
             Rename(bool, String, String),
             Remove(bool, String),
             Add(bool, String, String),
+            Retype(bool, String, String),
         }
         let mut op: Option<Op> = None;
 
@@ -426,7 +552,19 @@ impl OctansApp {
                         if ui.small_button("✕").clicked() {
                             op = Some(Op::Remove(is_in, name.clone()));
                         }
-                        ui.weak(tyid.rsplit('.').next().unwrap_or(tyid));
+                        // Editable port TYPE (was a static label).
+                        let mut sel = tyid.clone();
+                        egui::ComboBox::from_id_salt(("iface-retype", tname, is_in, name.as_str()))
+                            .selected_text(tyid.rsplit('.').next().unwrap_or(tyid).to_string())
+                            .width(66.0)
+                            .show_ui(ui, |ui| {
+                                for (label, tid) in crate::navigate::GROUP_IO_TYPES {
+                                    ui.selectable_value(&mut sel, tid.to_string(), *label);
+                                }
+                            });
+                        if sel != *tyid {
+                            op = Some(Op::Retype(is_in, name.clone(), sel));
+                        }
                         let mut nm = name.clone();
                         if ui
                             .add(
@@ -501,6 +639,26 @@ impl OctansApp {
                         });
                     }
                 }
+                Op::Retype(is_in, name, elem) => {
+                    if let Some(idx) = target(is_in) {
+                        let mut ports = spec_group_ports(&s, idx);
+                        for (p, t) in ports.iter_mut() {
+                            if *p == name {
+                                *t = elem.clone();
+                            }
+                        }
+                        set_spec_group_ports(&mut s, idx, &ports);
+                        // a type change invalidates the wires on this port's exposed side — drop
+                        // them (the same way Remove does; the boundary type comes from the port).
+                        s.edges.retain(|e| {
+                            if is_in {
+                                !(e.from == idx && e.from_port == name)
+                            } else {
+                                !(e.to == idx && e.to_port == name)
+                            }
+                        });
+                    }
+                }
                 Op::Rename(is_in, old, new) => {
                     let new = new.trim().to_string();
                     if let Some(idx) = target(is_in) {
@@ -541,7 +699,7 @@ impl OctansApp {
         if let Err(e) = octans_core::GroupTemplate::from_spec(
             tname,
             after.clone(),
-            self.node_registry.clone(),
+            self.lowering_factories(),
             self.graph.registry(),
         ) {
             self.edit_error = Some(format!("interface edit failed: {e:?}"));
@@ -555,14 +713,10 @@ impl OctansApp {
         else {
             return;
         };
-        self.push_edit(EditAction::InterfaceEdit {
-            name: tname.to_string(),
-            before,
-            after: after.clone(),
-            renames: renames.clone(),
-        });
+        // Apply forward FIRST (so we can capture which parent edges a retype/removal orphans),
+        // then record the edit with those dropped edges for undo.
         if let Some(slot) = self.templates.iter_mut().find(|(n, _)| n == tname) {
-            slot.1 = after;
+            slot.1 = after.clone();
         }
         self.rebuild_composites_using(tname);
         let ids: Vec<usize> = self
@@ -571,11 +725,27 @@ impl OctansApp {
             .filter(|(_, i)| i.branches.iter().any(|b| b == tname))
             .map(|(id, _)| *id)
             .collect();
-        for cid in ids {
+        for cid in &ids {
             for (is_input, old, new) in &renames {
-                self.migrate_composite_edge(cid, *is_input, old, new);
+                self.migrate_composite_edge(*cid, *is_input, old, new);
             }
         }
+        // A retyped or removed boundary leaves its parent wires dangling — prune them, recording
+        // each so undo can restore it (a rename is migrated above, never dropped here).
+        let mut dropped_edges: Vec<crate::history::EdgeRec> = Vec::new();
+        for cid in &ids {
+            for (f, fp, t, tp) in self.graph.prune_orphan_edges(NodeId(*cid)) {
+                dropped_edges.push((f.0, fp, t.0, tp));
+            }
+        }
+        self.push_edit(EditAction::InterfaceEdit {
+            name: tname.to_string(),
+            before,
+            after,
+            renames,
+            dropped_edges,
+        });
+        self.recompile();
         self.edit_error = None;
     }
 
@@ -628,8 +798,13 @@ impl OctansApp {
         else {
             return;
         };
-        ui.strong("z⁻¹ feedback");
-        ui.small("the reader emits what the writer received last tick");
+        let cur_depth = self.graph.feedback_depth(sel).unwrap_or(1);
+        ui.strong("z⁻ⁿ feedback");
+        ui.small(if cur_depth == 1 {
+            "the reader emits what the writer received last tick".to_string()
+        } else {
+            format!("the reader emits what the writer received {cur_depth} ticks ago")
+        });
         let elem_before = ty.id.to_string();
         let initial_json = self
             .graph
@@ -664,31 +839,48 @@ impl OctansApp {
         } else {
             ui.weak("initial value not editable (type has no serializer)");
         }
+        // z⁻ⁿ delay depth: how many ticks back the reader looks.
+        let mut depth = cur_depth as u64;
+        let mut new_depth: Option<usize> = None;
+        ui.horizontal(|ui| {
+            ui.label("delay (n)");
+            if ui
+                .add(egui::DragValue::new(&mut depth).range(1..=64))
+                .on_hover_text("z⁻ⁿ: the reader yields the value written n ticks ago")
+                .changed()
+                && depth as usize != cur_depth
+            {
+                new_depth = Some(depth as usize);
+            }
+        });
 
-        if new_elem.is_some() || new_initial.is_some() {
+        if new_elem.is_some() || new_initial.is_some() || new_depth.is_some() {
             let elem_after = new_elem.unwrap_or_else(|| elem_before.clone());
             let initial_after = match (&new_initial, &initial_json) {
                 (Some(j), _) => Some(j.clone()),
                 (None, Some(j)) if elem_after == elem_before => Some(j.clone()),
                 _ => None,
             };
-            self.apply_feedback_edit(reader, writer, &elem_after, initial_after);
+            let depth_after = new_depth.unwrap_or(cur_depth);
+            self.apply_feedback_edit_n(reader, writer, &elem_after, initial_after, depth_after);
         }
         ui.separator();
     }
 
     /// Swap a feedback pair's element type / initial value in place (same node slots), pruning
-    /// edges the new type invalidates. Undoable.
-    pub(crate) fn apply_feedback_edit(
+    /// edges the new type invalidates, and setting the z⁻ⁿ delay depth. Undoable.
+    pub(crate) fn apply_feedback_edit_n(
         &mut self,
         reader: NodeId,
         writer: NodeId,
         elem_after: &str,
         initial_after_json: Option<serde_json::Value>,
+        depth_after: usize,
     ) {
         let Some((_, _, ty, initial)) = self.graph.feedback_details(reader) else {
             return;
         };
+        let depth_before = self.graph.feedback_depth(reader).unwrap_or(1);
         let (elem_before, initial_before) = (ty.id.to_string(), initial.clone());
         let initial_before_json = self
             .graph
@@ -704,7 +896,7 @@ impl OctansApp {
             ));
             return;
         };
-        let dropped = self.swap_feedback(reader, writer, elem_static, initial_val);
+        let dropped = self.swap_feedback(reader, writer, elem_static, initial_val, depth_after);
         let after_json = initial_after_json.unwrap_or(serde_json::Value::Null);
         self.push_edit(EditAction::FeedbackEdit {
             reader: reader.0,
@@ -713,6 +905,8 @@ impl OctansApp {
             elem_after: elem_after.to_string(),
             initial_before: initial_before_json.unwrap_or(serde_json::Value::Null),
             initial_after: after_json,
+            depth_before,
+            depth_after,
             dropped_edges: dropped,
         });
         self.edit_error = None;
@@ -749,6 +943,7 @@ impl OctansApp {
         writer: NodeId,
         elem: &'static str,
         initial: Value,
+        depth: usize,
     ) -> Vec<EdgeRec> {
         let edges: Vec<EdgeRec> = self
             .graph
@@ -765,7 +960,7 @@ impl OctansApp {
             .collect();
         self.graph.remove_feedback(reader);
         self.graph
-            .restore_feedback(reader, writer, TypeSpec::scalar(elem), initial);
+            .restore_feedback(reader, writer, TypeSpec::scalar(elem), initial, depth);
         let mut dropped = Vec::new();
         for (f, fp, t, tp) in edges {
             if self.graph.connect(NodeId(f), &fp, NodeId(t), &tp).is_err() {
@@ -897,6 +1092,22 @@ mod ux_tests {
         assert_eq!(out_f64(&t, fib, "s"), Some(-1.0));
     }
 
+    /// The feedback delay depth (z⁻ⁿ) is editable and undoable.
+    #[test]
+    fn feedback_depth_edit_and_undo() {
+        let mut app = OctansApp::from_scene(SceneKind::Blank);
+        app.palette_elem = "octans.f64".into();
+        app.add_feedback_ui();
+        let (reader, writer, _) = app.graph.feedbacks().next().expect("a feedback pair");
+        assert_eq!(app.graph.feedback_depth(reader), Some(1), "starts z⁻¹");
+        app.apply_feedback_edit_n(reader, writer, "octans.f64", None, 3);
+        assert_eq!(app.graph.feedback_depth(reader), Some(3), "delay set to 3");
+        app.undo();
+        assert_eq!(app.graph.feedback_depth(reader), Some(1), "undo restores z⁻¹");
+        app.redo();
+        assert_eq!(app.graph.feedback_depth(reader), Some(3), "redo re-applies");
+    }
+
     /// ♻ zone sync is now one undoable step.
     #[test]
     fn zone_sync_is_undoable() {
@@ -922,7 +1133,7 @@ mod ux_tests {
     fn feedback_initial_edit_applies_in_place_and_undoes() {
         let mut app = OctansApp::from_scene(SceneKind::Loops);
         let (reader, writer, _) = app.graph.feedbacks().next().unwrap();
-        app.apply_feedback_edit(reader, writer, "octans.f64", Some(serde_json::json!(10.0)));
+        app.apply_feedback_edit_n(reader, writer, "octans.f64", Some(serde_json::json!(10.0)), 1);
         assert!(app.edit_error.is_none(), "{:?}", app.edit_error);
 
         let t = app.engine.as_mut().unwrap().run_tick(&app.graph);
@@ -1537,6 +1748,76 @@ mod interface_tests {
             .outputs()
             .iter()
             .any(|p| p.name == "extra"));
+    }
+
+    /// Retyping a boundary port (inside the body) makes the parent's wire on that port incompatible,
+    /// so it's dropped on exit — and undo must restore BOTH the old type and the dropped wire.
+    #[test]
+    fn retype_boundary_drops_outer_edge_then_undo_restores_it() {
+        use octans_core::NodeId;
+        let mut app = OctansApp::from_scene(SceneKind::Diagnostics);
+        app.add_blank_zone("group");
+        let grp = app
+            .graph
+            .nodes()
+            .find(|(_, n)| n.node_type() == "octans.core.group")
+            .map(|(id, _)| id)
+            .unwrap();
+        // wire an f64 source into the group's "value" input
+        let src = app
+            .add_node_with_config("octans.math.value", serde_json::json!({ "value": 1.0 }))
+            .unwrap();
+        assert!(app.try_connect(src, "value", grp, "value"));
+        assert!(app.graph.has_edge(src, "value", grp, "value"));
+
+        // go inside and retype the "value" input boundary f64 → i64
+        app.enter_composite(grp.0);
+        let gi = app
+            .graph
+            .nodes()
+            .find(|(_, n)| n.node_type() == octans_core::GROUP_INPUT_TYPE)
+            .map(|(id, _)| id)
+            .unwrap();
+        app.retype_group_port(gi.0, "value", "octans.i64");
+        app.pop_level();
+
+        // the group's "value" is now i64 and the incompatible outer wire was dropped
+        assert!(
+            app.graph
+                .node(grp)
+                .unwrap()
+                .inputs()
+                .iter()
+                .any(|p| p.name == "value" && p.ty.id == "octans.i64"),
+            "boundary retyped to i64: {:?}",
+            app.graph
+                .node(grp)
+                .unwrap()
+                .inputs()
+                .iter()
+                .map(|p| (p.name, p.ty.id))
+                .collect::<Vec<_>>()
+        );
+        assert!(
+            !app.graph.has_edge(src, "value", grp, "value"),
+            "the now-incompatible outer wire was dropped"
+        );
+
+        // undo → f64 boundary back AND the wire restored (was previously non-undoable)
+        app.undo();
+        assert!(
+            app.graph
+                .node(grp)
+                .unwrap()
+                .inputs()
+                .iter()
+                .any(|p| p.name == "value" && p.ty.id == "octans.f64"),
+            "undo restored the f64 boundary"
+        );
+        assert!(
+            app.graph.has_edge(NodeId(src.0), "value", NodeId(grp.0), "value"),
+            "undo restored the dropped outer wire"
+        );
     }
 }
 
