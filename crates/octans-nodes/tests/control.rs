@@ -75,8 +75,14 @@ fn loop_index_boundary_injects_the_iteration() {
     let lp = g.add(Loop::group(4, &body));
     // the Loop exposes `count` + `acc`, but NOT `index` (it's injected internally)
     let names: Vec<&str> = lp_inputs(&g, lp);
-    assert!(names.contains(&"acc"), "loop-through acc is wired from outside");
-    assert!(!names.contains(&"index"), "the index input is injected, not exposed");
+    assert!(
+        names.contains(&"acc"),
+        "loop-through acc is wired from outside"
+    );
+    assert!(
+        !names.contains(&"index"),
+        "the index input is injected, not exposed"
+    );
     g.connect(seed, "out", to_f, "x").unwrap();
     g.connect(to_f, "out", lp, "acc").unwrap();
 
@@ -91,7 +97,12 @@ fn loop_index_boundary_injects_the_iteration() {
 }
 
 fn lp_inputs(g: &Graph, id: NodeId) -> Vec<&'static str> {
-    g.node(id).unwrap().inputs().into_iter().map(|p| p.name).collect()
+    g.node(id)
+        .unwrap()
+        .inputs()
+        .into_iter()
+        .map(|p| p.name)
+        .collect()
 }
 
 struct U32ToF;

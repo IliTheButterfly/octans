@@ -231,7 +231,9 @@ impl OctansApp {
             return;
         };
         let sig = |ps: &[octans_core::PortSpec]| -> Vec<(String, octans_core::TypeSpec)> {
-            ps.iter().map(|p| (p.name.to_string(), p.ty.clone())).collect()
+            ps.iter()
+                .map(|p| (p.name.to_string(), p.ty.clone()))
+                .collect()
         };
         let ports_changed =
             sig(&ins) != sig(&new_node.inputs()) || sig(&outs) != sig(&new_node.outputs());
@@ -256,7 +258,9 @@ impl OctansApp {
 
     /// How many other selected nodes share the active node's type (batch-edit targets).
     pub(crate) fn copy_settings_targets(&self) -> usize {
-        let Some(active) = self.selected else { return 0 };
+        let Some(active) = self.selected else {
+            return 0;
+        };
         let Some(ty) = self.graph.node(active).map(|n| n.node_type()) else {
             return 0;
         };
@@ -271,7 +275,9 @@ impl OctansApp {
     /// of the same type, as ONE undo step.
     pub(crate) fn copy_settings_to_selected(&mut self) {
         let Some(active) = self.selected else { return };
-        let Some(src) = self.graph.node(active) else { return };
+        let Some(src) = self.graph.node(active) else {
+            return;
+        };
         let type_id = src.node_type().to_string();
         let cfg = src.to_json();
         let targets: Vec<usize> = self
@@ -470,7 +476,9 @@ impl OctansApp {
                 ui.separator();
                 if ui
                     .button(format!("⧉ copy settings → {n_targets} same-type"))
-                    .on_hover_text("push the active node's config onto every selected node of its type")
+                    .on_hover_text(
+                        "push the active node's config onto every selected node of its type",
+                    )
                     .clicked()
                 {
                     self.copy_settings_to_selected();

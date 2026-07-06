@@ -178,13 +178,17 @@ impl Harness {
     pub fn out_pin(&self, id: usize, row: usize) -> Pos2 {
         let r = self.app.layout.rects[id];
         let wy = r.top() + crate::layout::TITLE_H + (row as f32 + 0.5) * crate::layout::PIN_ROW;
-        self.app.camera.to_screen(pos2(r.right(), wy), pos2(0.0, 0.0))
+        self.app
+            .camera
+            .to_screen(pos2(r.right(), wy), pos2(0.0, 0.0))
     }
     /// Screen position of a plain node's input pin on row `row` (left edge).
     pub fn in_pin(&self, id: usize, row: usize) -> Pos2 {
         let r = self.app.layout.rects[id];
         let wy = r.top() + crate::layout::TITLE_H + (row as f32 + 0.5) * crate::layout::PIN_ROW;
-        self.app.camera.to_screen(pos2(r.left(), wy), pos2(0.0, 0.0))
+        self.app
+            .camera
+            .to_screen(pos2(r.left(), wy), pos2(0.0, 0.0))
     }
 
     /// First live node whose type id contains `needle`.
@@ -210,7 +214,11 @@ mod tests {
         let mut h = Harness::new(SceneKind::Diagnostics);
         let c = h.node_center(0);
         h.click(c, Primary);
-        assert_eq!(h.app.selected, Some(NodeId(0)), "clicking a node selects it");
+        assert_eq!(
+            h.app.selected,
+            Some(NodeId(0)),
+            "clicking a node selects it"
+        );
     }
 
     #[test]
@@ -372,13 +380,9 @@ mod tests {
     #[test]
     fn diag_duplicate_map_composite() {
         let mut h = Harness::new(SceneKind::Tracker);
-        let map = h.find("map").or_else(|| {
-            h.app
-                .composite_branches
-                .keys()
-                .next()
-                .copied()
-        });
+        let map = h
+            .find("map")
+            .or_else(|| h.app.composite_branches.keys().next().copied());
         let map = map.expect("tracker has a composite");
         let before = h.app.graph.node_count();
         h.app.duplicate_node(NodeId(map));
@@ -540,8 +544,7 @@ mod tests {
             .map(|(id, _)| id)
             .unwrap();
         // rename the gi port that backs the composite's fed input port
-        if h
-            .app
+        if h.app
             .graph
             .node(gi)
             .unwrap()
@@ -771,7 +774,11 @@ mod tests {
             .find(|(n, _)| n == "closed")
             .map(|(_, s)| s.nodes.len())
             .unwrap();
-        assert_eq!(after, before + 1, "editing the branch persisted to its template");
+        assert_eq!(
+            after,
+            before + 1,
+            "editing the branch persisted to its template"
+        );
     }
 
     #[test]
@@ -875,8 +882,17 @@ mod tests {
         let mut b = Harness::new(SceneKind::Blank);
         b.app.graph_path = p.clone();
         b.app.load_graph();
-        assert_eq!(live(&b), n, "tracker node count round-trips (load: {:?})", b.app.io_status);
-        assert_eq!(b.app.graph.edges().count(), edges, "tracker edges round-trip");
+        assert_eq!(
+            live(&b),
+            n,
+            "tracker node count round-trips (load: {:?})",
+            b.app.io_status
+        );
+        assert_eq!(
+            b.app.graph.edges().count(),
+            edges,
+            "tracker edges round-trip"
+        );
         let _ = std::fs::remove_file(&path);
     }
 
@@ -983,7 +999,11 @@ mod tests {
         // add the matching output (else Loop::from_body's count assert reverts the whole thing).
         let ins = node.inputs().len();
         let outs = node.outputs().len();
-        assert_eq!(ins, outs + 1, "loop keeps count + matched in/out (in={ins}, out={outs})");
+        assert_eq!(
+            ins,
+            outs + 1,
+            "loop keeps count + matched in/out (in={ins}, out={outs})"
+        );
         assert!(
             node.outputs().iter().any(|p| p.name == "acc"),
             "the added port appears on BOTH sides"
@@ -1013,7 +1033,8 @@ mod tests {
             .map(|(id, _)| id)
             .unwrap();
         let out_ports_before = h.app.graph.node(go).unwrap().outputs().len();
-        h.app.add_group_port(gi.0, octans_core::LOOP_INDEX_PORT, "octans.f64");
+        h.app
+            .add_group_port(gi.0, octans_core::LOOP_INDEX_PORT, "octans.f64");
         // the output side was NOT given a matching `index` port (index is unpaired, input-only)
         assert_eq!(
             h.app.graph.node(go).unwrap().outputs().len(),
@@ -1021,7 +1042,10 @@ mod tests {
             "the index port was not mirrored to the output side"
         );
         h.app.pop_level();
-        assert!(h.app.compile_error.is_none(), "loop with an index port compiles");
+        assert!(
+            h.app.compile_error.is_none(),
+            "loop with an index port compiles"
+        );
         let node = h.app.graph.node(NodeId(cid)).unwrap();
         let ins: Vec<&str> = node.inputs().iter().map(|p| p.name).collect();
         assert!(
@@ -1117,7 +1141,11 @@ mod tests {
         h.app.enter_composite(outer);
         let before = live_nodes(&h);
         h.app.add_blank_zone("loop"); // nest a loop inside the group's body
-        assert!(h.app.edit_error.is_none(), "nesting allowed: {:?}", h.app.edit_error);
+        assert!(
+            h.app.edit_error.is_none(),
+            "nesting allowed: {:?}",
+            h.app.edit_error
+        );
         assert_eq!(live_nodes(&h), before + 1, "the nested loop node was added");
         // it's registered as a composite you can enter
         let nested = h
@@ -1127,10 +1155,19 @@ mod tests {
             .find(|(_, n)| n.node_type() == "octans.core.loop")
             .map(|(id, _)| id.0)
             .expect("a nested loop node exists");
-        assert_eq!(h.app.composite_branches.get(&nested).map(|i| i.kind.as_str()), Some("loop"));
+        assert_eq!(
+            h.app
+                .composite_branches
+                .get(&nested)
+                .map(|i| i.kind.as_str()),
+            Some("loop")
+        );
         // exit to the top and back in — the nested loop is still there
         h.app.pop_level();
-        assert!(h.app.compile_error.is_none(), "top graph compiles with a nested composite");
+        assert!(
+            h.app.compile_error.is_none(),
+            "top graph compiles with a nested composite"
+        );
         h.app.enter_composite(outer);
         assert_eq!(
             live_nodes(&h),
@@ -1173,7 +1210,10 @@ mod tests {
         h.app.pop_level();
         h.app.pop_level();
         assert!(h.app.edit_stack.is_empty(), "back at the top");
-        assert!(h.app.compile_error.is_none(), "compiles with a 2-deep nesting");
+        assert!(
+            h.app.compile_error.is_none(),
+            "compiles with a 2-deep nesting"
+        );
     }
 
     #[test]

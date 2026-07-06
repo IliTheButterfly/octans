@@ -154,7 +154,12 @@ impl OctansApp {
             .iter()
             .rev()
             .find(|vn| {
-                !vn.dead && self.layout.rects.get(vn.id.0).is_some_and(|r| r.contains(w))
+                !vn.dead
+                    && self
+                        .layout
+                        .rects
+                        .get(vn.id.0)
+                        .is_some_and(|r| r.contains(w))
             })
             .map(|vn| vn.id.0)
     }
@@ -381,8 +386,7 @@ impl OctansApp {
                 match self.instantiate_clip_composite(cc) {
                     Some((nid, action)) => (nid.0, action),
                     None => {
-                        self.edit_error =
-                            Some(format!("can't paste composite `{}`", cc.info.kind));
+                        self.edit_error = Some(format!("can't paste composite `{}`", cc.info.kind));
                         return;
                     }
                 }
@@ -681,12 +685,19 @@ mod tests {
     #[test]
     fn smart_add_preset_builds_node_in_op_mode() {
         let mut app = OctansApp::from_scene(SceneKind::Diagnostics);
-        let math = app.catalog.get("octans.math.math").expect("math in catalog");
+        let math = app
+            .catalog
+            .get("octans.math.math")
+            .expect("math in catalog");
         assert!(
-            math.enums.iter().any(|(f, opts)| *f == "op" && opts.contains(&"sin")),
+            math.enums
+                .iter()
+                .any(|(f, opts)| *f == "op" && opts.contains(&"sin")),
             "catalog exposes Math's op enum"
         );
-        let id = app.add_node_preset("octans.math.math", "op", "sin").unwrap();
+        let id = app
+            .add_node_preset("octans.math.math", "op", "sin")
+            .unwrap();
         assert_eq!(
             app.graph
                 .node(id)
@@ -714,8 +725,14 @@ mod tests {
     fn vector_math_reshapes_ports_and_prunes_on_op_change() {
         let mut app = OctansApp::from_scene(SceneKind::Diagnostics);
         let vm = app.add_node_from_catalog("octans.vector.math").unwrap(); // op "add" → a, b
-        let src = app.add_node_from_catalog("octans.vector.combine_xyz").unwrap(); // out: vector
-        assert!(app.try_connect(src, "vector", vm, "b"), "{:?}", app.edit_error);
+        let src = app
+            .add_node_from_catalog("octans.vector.combine_xyz")
+            .unwrap(); // out: vector
+        assert!(
+            app.try_connect(src, "vector", vm, "b"),
+            "{:?}",
+            app.edit_error
+        );
         let ports = |app: &OctansApp| -> Vec<String> {
             app.graph
                 .node(vm)
@@ -756,15 +773,25 @@ mod tests {
             octans_core::TOMBSTONE_TYPE,
             "the composite node is removed"
         );
-        assert!(!app.composite_branches.contains_key(&cid), "bookkeeping dropped");
-        assert!(live(&app) >= before, "the body was inlined (now {})", live(&app));
+        assert!(
+            !app.composite_branches.contains_key(&cid),
+            "bookkeeping dropped"
+        );
+        assert!(
+            live(&app) >= before,
+            "the body was inlined (now {})",
+            live(&app)
+        );
         app.undo();
         assert_ne!(
             app.graph.node(NodeId(cid)).unwrap().node_type(),
             octans_core::TOMBSTONE_TYPE,
             "one undo restores the group"
         );
-        assert!(app.composite_branches.contains_key(&cid), "composite bookkeeping restored");
+        assert!(
+            app.composite_branches.contains_key(&cid),
+            "composite bookkeeping restored"
+        );
     }
 
     /// Alt+RMB lazy-connect wires two nodes regardless of drag direction: dragging the threshold
@@ -1010,7 +1037,8 @@ mod tests {
     #[test]
     fn pinned_positions_survive_a_disconnect() {
         let mut app = OctansApp::from_scene(SceneKind::Diagnostics);
-        let snap: Vec<(usize, eframe::egui::Pos2)> = (0..6).map(|i| (i, app.layout.rects[i].min)).collect();
+        let snap: Vec<(usize, eframe::egui::Pos2)> =
+            (0..6).map(|i| (i, app.layout.rects[i].min)).collect();
         app.disconnect_edit(NodeId(2), "mask"); // blobcount's input
         for (i, p) in snap {
             assert!(
@@ -1071,7 +1099,10 @@ mod tests {
         };
         assert!(dead(&app, 0) && dead(&app, 1), "both deleted");
         app.undo();
-        assert!(!dead(&app, 0) && !dead(&app, 1), "both restored by one undo");
+        assert!(
+            !dead(&app, 0) && !dead(&app, 1),
+            "both restored by one undo"
+        );
         assert!(
             app.graph.has_edge(cam, "frame", thr, "image"),
             "wire restored too"
@@ -1188,7 +1219,11 @@ mod align_tests {
         app.sel_set.insert(b.0);
         app.sel_set.insert(other.0);
         app.selected = Some(a);
-        assert_eq!(app.copy_settings_targets(), 1, "only the same-type sibling counts");
+        assert_eq!(
+            app.copy_settings_targets(),
+            1,
+            "only the same-type sibling counts"
+        );
         app.copy_settings_to_selected();
         assert_eq!(
             app.graph.node(b).unwrap().to_json()["value"],
@@ -1246,7 +1281,10 @@ mod splice_tests {
     fn reroute_adapts_to_the_wire_type_on_splice() {
         let mut app = OctansApp::from_scene(SceneKind::Diagnostics);
         let (cam, thr) = (NodeId(0), NodeId(1));
-        assert!(app.graph.has_edge(cam, "frame", thr, "image"), "an image wire");
+        assert!(
+            app.graph.has_edge(cam, "frame", thr, "image"),
+            "an image wire"
+        );
         let rr = app.add_node_from_catalog("octans.core.reroute").unwrap(); // f64 by default
         assert!(
             app.splice_node_into_edge(rr, cam, "frame", thr, "image"),
@@ -1338,14 +1376,23 @@ mod splice_tests {
         src.sel_set.insert(0);
         src.sel_set.insert(1);
         src.copy_selection();
-        let text = src.clipboard_to_text().expect("clipboard serialized to text");
+        let text = src
+            .clipboard_to_text()
+            .expect("clipboard serialized to text");
 
         let mut dst = OctansApp::from_scene(SceneKind::Diagnostics);
         assert!(dst.clipboard.is_none(), "fresh app has an empty clipboard");
-        assert!(dst.load_clipboard_from_text(&text), "our doc was recognised");
+        assert!(
+            dst.load_clipboard_from_text(&text),
+            "our doc was recognised"
+        );
         let before = dst.graph.node_count();
         dst.paste_clipboard();
-        assert_eq!(dst.graph.node_count(), before + 2, "two nodes pasted from text");
+        assert_eq!(
+            dst.graph.node_count(),
+            before + 2,
+            "two nodes pasted from text"
+        );
         assert!(
             !dst.load_clipboard_from_text("not our clipboard"),
             "foreign text is ignored"
@@ -1363,11 +1410,18 @@ mod splice_tests {
 
         let mut dst = OctansApp::from_scene(SceneKind::Tracker);
         assert!(dst.load_clipboard_from_text(&text));
-        assert!(!dst.clipboard_composites.is_empty(), "composite carried in the text");
+        assert!(
+            !dst.clipboard_composites.is_empty(),
+            "composite carried in the text"
+        );
         let comps_before = dst.composite_branches.len();
         dst.paste_clipboard();
         assert!(dst.edit_error.is_none(), "{:?}", dst.edit_error);
-        assert_eq!(dst.composite_branches.len(), comps_before + 1, "composite pasted from text");
+        assert_eq!(
+            dst.composite_branches.len(),
+            comps_before + 1,
+            "composite pasted from text"
+        );
     }
 
     /// The link-menu's "Delete Link" drops just that wire, undoably.
@@ -1378,8 +1432,14 @@ mod splice_tests {
         let thr = NodeId(1);
         assert!(app.graph.has_edge(cam, "frame", thr, "image"));
         app.disconnect_edit(thr, "image");
-        assert!(!app.graph.has_edge(cam, "frame", thr, "image"), "link deleted");
+        assert!(
+            !app.graph.has_edge(cam, "frame", thr, "image"),
+            "link deleted"
+        );
         app.undo();
-        assert!(app.graph.has_edge(cam, "frame", thr, "image"), "undo restored it");
+        assert!(
+            app.graph.has_edge(cam, "frame", thr, "image"),
+            "undo restored it"
+        );
     }
 }

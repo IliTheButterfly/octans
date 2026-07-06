@@ -287,8 +287,7 @@ pub fn strategy_scene() -> Scene {
 
     let two_pass_tpl =
         GroupTemplate::from_spec("two_pass", two_pass.clone(), facs.clone(), g.registry()).unwrap();
-    let fused_tpl =
-        GroupTemplate::from_spec("fused", fused.clone(), facs, g.registry()).unwrap();
+    let fused_tpl = GroupTemplate::from_spec("fused", fused.clone(), facs, g.registry()).unwrap();
     let strat = Strategy::builder()
         .group("two_pass", &two_pass_tpl)
         .group("fused", &fused_tpl)
@@ -389,8 +388,7 @@ pub fn fib_scene() -> Scene {
 
     let closed_tpl =
         GroupTemplate::from_spec("closed", closed.clone(), facs.clone(), g.registry()).unwrap();
-    let binet_tpl =
-        GroupTemplate::from_spec("binet", binet.clone(), facs, g.registry()).unwrap();
+    let binet_tpl = GroupTemplate::from_spec("binet", binet.clone(), facs, g.registry()).unwrap();
     let strat = Strategy::builder()
         .group("closed", &closed_tpl)
         .group("binet", &binet_tpl)
@@ -838,7 +836,11 @@ mod tests {
         assert_eq!(info.kind, "strategy");
         assert_eq!(info.branches, vec!["closed", "binet"]);
         let (node, handle) = s.strategies[0].clone();
-        assert_eq!(handle.variant_count(), 2, "two fib implementations to compare");
+        assert_eq!(
+            handle.variant_count(),
+            2,
+            "two fib implementations to compare"
+        );
         let t = s.engine.run_tick(&s.graph);
         let fib = tick_out_f64(&t, node, "fib").expect("fib output");
         assert_eq!(fib, 75025.0, "fib(25) = 75025");
@@ -851,7 +853,10 @@ mod tests {
                 trials: 2,
             },
         );
-        assert!(res[0].rejected.is_empty(), "both fib variants are equivalent");
+        assert!(
+            res[0].rejected.is_empty(),
+            "both fib variants are equivalent"
+        );
     }
 
     #[test]

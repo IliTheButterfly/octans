@@ -107,10 +107,18 @@ impl OctansApp {
         let (kx, ky) = ui.input(|i| (i.key_pressed(egui::Key::X), i.key_pressed(egui::Key::Y)));
         if let Some(mm) = self.move_mode.as_mut() {
             if kx {
-                mm.axis = if mm.axis == Some(true) { None } else { Some(true) };
+                mm.axis = if mm.axis == Some(true) {
+                    None
+                } else {
+                    Some(true)
+                };
             }
             if ky {
-                mm.axis = if mm.axis == Some(false) { None } else { Some(false) };
+                mm.axis = if mm.axis == Some(false) {
+                    None
+                } else {
+                    Some(false)
+                };
             }
         }
         let (kenter, kesc, snap) = ui.input(|i| {
@@ -316,7 +324,10 @@ impl OctansApp {
         // link menu, in empty space the add-menu. (Ctrl+RMB is the knife, Alt+RMB lazy-connect.)
         let shift_a = ui.input(|i| i.modifiers.shift && i.key_pressed(egui::Key::A));
         let secondary_click_at = (resp.secondary_clicked() && !ctrl && !alt)
-            .then(|| resp.hover_pos().or_else(|| ui.input(|i| i.pointer.hover_pos())))
+            .then(|| {
+                resp.hover_pos()
+                    .or_else(|| ui.input(|i| i.pointer.hover_pos()))
+            })
             .flatten();
         if shift_a && resp.hovered() {
             if let Some(ptr) = resp
@@ -449,14 +460,16 @@ impl OctansApp {
             // Input gets a trailing output pin, a Group Output a trailing input pin. Wiring from/to
             // it adds a new port (handled in the drag-stop resolution below).
             if !collapsed && hide_inputs {
-                let wy = r.top() + self.pins_top(vn.id.0) + (vn.outputs.len() as f32 + 0.5) * PIN_ROW;
+                let wy =
+                    r.top() + self.pins_top(vn.id.0) + (vn.outputs.len() as f32 + 0.5) * PIN_ROW;
                 out_pin.insert(
                     (vn.id.0, VIRTUAL_PORT.to_string()),
                     cam.to_screen(pos2(r.right(), wy), origin),
                 );
             }
             if !collapsed && hide_outputs {
-                let wy = r.top() + self.pins_top(vn.id.0) + (vn.inputs.len() as f32 + 0.5) * PIN_ROW;
+                let wy =
+                    r.top() + self.pins_top(vn.id.0) + (vn.inputs.len() as f32 + 0.5) * PIN_ROW;
                 in_pin.insert(
                     (vn.id.0, VIRTUAL_PORT.to_string()),
                     cam.to_screen(pos2(r.left(), wy), origin),
@@ -1145,7 +1158,11 @@ impl OctansApp {
                     let char_w = 6.0; // ~monospace advance in world units at this font size
                     let name_w = p.name.chars().count() as f32 * char_w;
                     let field_l = wr.left() + 8.0 + name_w + 6.0;
-                    let out_here = if hide_outputs { None } else { vn.outputs.get(j) };
+                    let out_here = if hide_outputs {
+                        None
+                    } else {
+                        vn.outputs.get(j)
+                    };
                     let field_r = match out_here {
                         Some(o) => {
                             let ow =
@@ -1214,8 +1231,9 @@ impl OctansApp {
             if !collapsed && (hide_inputs || hide_outputs) {
                 let grey = Color32::from_gray(120);
                 if hide_inputs {
-                    let wy =
-                        wr.top() + self.pins_top(vn.id.0) + (vn.outputs.len() as f32 + 0.5) * PIN_ROW;
+                    let wy = wr.top()
+                        + self.pins_top(vn.id.0)
+                        + (vn.outputs.len() as f32 + 0.5) * PIN_ROW;
                     let pin = cam.to_screen(pos2(wr.right(), wy), origin);
                     let hl = self.pin_highlight(vn.id, VIRTUAL_PORT, false);
                     painter.circle_stroke(pin, 3.5 * zoom, Stroke::new(1.5 * zoom, grey));
@@ -1227,8 +1245,9 @@ impl OctansApp {
                         hl.unwrap_or(grey),
                     );
                 } else {
-                    let wy =
-                        wr.top() + self.pins_top(vn.id.0) + (vn.inputs.len() as f32 + 0.5) * PIN_ROW;
+                    let wy = wr.top()
+                        + self.pins_top(vn.id.0)
+                        + (vn.inputs.len() as f32 + 0.5) * PIN_ROW;
                     let pin = cam.to_screen(pos2(wr.left(), wy), origin);
                     let hl = self.pin_highlight(vn.id, VIRTUAL_PORT, true);
                     painter.circle_stroke(pin, 3.5 * zoom, Stroke::new(1.5 * zoom, grey));
@@ -2705,9 +2724,15 @@ mod cut_tests {
         let p1 = pos2(200.0, 40.0);
         // vertical slash near the wire's midpoint (offset off the exact sample vertices)
         let across = [pos2(90.0, -40.0), pos2(90.0, 80.0)];
-        assert!(stroke_crosses_edge(&across, p0, p1, 1.0), "slash cuts the wire");
+        assert!(
+            stroke_crosses_edge(&across, p0, p1, 1.0),
+            "slash cuts the wire"
+        );
         // a stroke well below both endpoints never touches the curve
         let miss = [pos2(0.0, 300.0), pos2(200.0, 300.0)];
-        assert!(!stroke_crosses_edge(&miss, p0, p1, 1.0), "far stroke misses");
+        assert!(
+            !stroke_crosses_edge(&miss, p0, p1, 1.0),
+            "far stroke misses"
+        );
     }
 }
