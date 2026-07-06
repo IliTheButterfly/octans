@@ -1,0 +1,46 @@
+# Illustrative only — the dispatcher builds this shape programmatically per job.
+# Handy for a manual smoke test: fill JITCONFIG from
+#   gh api -X POST repos/IliTheButterfly/octans/actions/runners/generate-jitconfig \
+#     -f name=manual-smoke -F runner_group_id=1 \
+#     -f 'labels[]=self-hosted' -f 'labels[]=linux' -f 'labels[]=gpu' \
+#     -f work_folder=_work --jq .encoded_jit_config
+# then `kubectl apply -f runner-job.example.yaml`.
+apiVersion: batch/v1
+kind: Job
+metadata:
+  generateName: octans-gpu-manual-
+  namespace: ili
+  labels:
+    app: octans-gpu-runner
+spec:
+  backoffLimit: 0
+  ttlSecondsAfterFinished: 120
+  activeDeadlineSeconds: 5400
+  template:
+    metadata:
+      labels:
+        app: octans-gpu-runner
+    spec:
+      restartPolicy: Never
+      containers:
+        - name: runner
+          image: ghcr.io/ilithebutterfly/octans-linux-gpu-runner:latest
+          env:
+            - name: JITCONFIG
+              value: "PASTE_ENCODED_JIT_CONFIG_HERE"
+          resources:
+            requests:
+              cpu: "1"
+              memory: "2Gi"
+            limits:
+              cpu: "8"
+              memory: "16Gi"
+              nvidia.com/gpu: "1"
+          securityContext:
+            runAsNonRoot: true
+            runAsUser: 1001
+            allowPrivilegeEscalation: false
+            capabilities:
+              drop: ["ALL"]
+            seccompProfile:
+              type: RuntimeDefault

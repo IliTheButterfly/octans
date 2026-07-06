@@ -1,0 +1,57 @@
+name: Build runner images
+
+# Builds the self-hosted runner + dispatcher images on GitHub-hosted runners and
+# pushes them to GHCR. Avoids needing a local Docker/registry setup.
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths:
+      - "ci/self-hosted-runners/runner/**"
+      - "ci/self-hosted-runners/dispatcher/**"
+      - ".github/workflows/build-runner-images.yml"
+  pull_request:
+    paths:
+      - "ci/self-hosted-runners/runner/**"
+      - "ci/self-hosted-runners/dispatcher/**"
+      - ".github/workflows/build-runner-images.yml"
+
+permissions:
+  contents: read
+  packages: write
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    strategy:
+      matrix:
+        include:
+          - name: octans-linux-gpu-runner
+            context: ci/self-hosted-runners/runner
+          - name: octans-runner-dispatcher
+            context: ci/self-hosted-runners/dispatcher
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      # sha-<commit> on every build (incl. PRs), plus :latest on the default branch.
+      - uses: docker/metadata-action@v5
+        id: meta
+        with:
+          images: ghcr.io/${{ github.repository_owner }}/${{ matrix.name }}
+          tags: |
+            type=raw,value=latest,enable={{is_default_branch}}
+            type=sha,prefix=sha-
+
+      - uses: docker/build-push-action@v6
+        with:
+          context: ${{ matrix.context }}
+          platforms: linux/amd64
+          push: true
+          tags: ${{ steps.meta.outputs.tags }}
+          labels: ${{ steps.meta.outputs.labels }}
