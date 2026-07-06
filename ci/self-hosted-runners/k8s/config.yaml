@@ -17,6 +17,10 @@ data:
   POLL_INTERVAL: "10"
   JOB_TTL_SECONDS: "120"
   JOB_DEADLINE_SECONDS: "5400"
+  # Circuit breaker: stop spawning if this many runners are created within the
+  # window while jobs stay queued (i.e. runners dying without taking work).
+  CIRCUIT_WINDOW_SECONDS: "600"
+  CIRCUIT_MAX_SPAWNS: "8"
   RUNNER_IMAGE: "ghcr.io/ilithebutterfly/octans-linux-gpu-runner:latest"
   # Set to the name of a docker-registry secret in `ili` if the image is private.
   IMAGE_PULL_SECRET: ""

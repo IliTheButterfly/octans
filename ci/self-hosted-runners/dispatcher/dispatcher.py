@@ -53,6 +53,11 @@ class Settings:
         self.poll_interval = int(env("POLL_INTERVAL", "10"))
         self.job_ttl = int(env("JOB_TTL_SECONDS", "120"))
         self.job_deadline = int(env("JOB_DEADLINE_SECONDS", "5400"))  # 90 min GPU safety cap
+        # Circuit breaker: if runners die faster than they take jobs (e.g. a
+        # deprecated/broken runner image), refuse to keep spawning — otherwise
+        # we churn the GPU indefinitely. Caps spawns per rolling window.
+        self.circuit_window = int(env("CIRCUIT_WINDOW_SECONDS", "600"))
+        self.circuit_max = int(env("CIRCUIT_MAX_SPAWNS", "8"))
         self.cpu_request = env("RUNNER_CPU_REQUEST", "1")
         self.mem_request = env("RUNNER_MEM_REQUEST", "2Gi")
         self.cpu_limit = env("RUNNER_CPU_LIMIT", "8")
@@ -216,14 +221,28 @@ def main():
              cfg.owner, cfg.repo, cfg.namespace, sorted(cfg.match_labels),
              cfg.max_runners, cfg.gpu_count)
 
+    spawns = []  # rolling timestamps of runner Jobs we've created (circuit breaker)
+    tripped = False
     while True:
         try:
             demand = count_matching_queued_jobs(cfg, auth)
             active = active_runner_jobs(batch, cfg)
             desired = min(cfg.max_runners, demand)
+            now = time.time()
+            spawns[:] = [t for t in spawns if now - t <= cfg.circuit_window]
             if active < desired:
-                for _ in range(desired - active):
-                    create_runner_job(batch, cfg, auth)
+                if len(spawns) >= cfg.circuit_max:
+                    if not tripped:
+                        log.error("CIRCUIT BREAKER: %d runner spawns in the last %ds but jobs "
+                                  "still queued (demand=%d) — runners are failing fast. Refusing "
+                                  "to spawn more; check the runner image/version.",
+                                  len(spawns), cfg.circuit_window, demand)
+                        tripped = True
+                else:
+                    tripped = False
+                    for _ in range(desired - active):
+                        create_runner_job(batch, cfg, auth)
+                        spawns.append(time.time())
             elif demand or active:
                 log.info("steady: demand=%d active=%d (max=%d)", demand, active, cfg.max_runners)
         except requests.HTTPError as e:

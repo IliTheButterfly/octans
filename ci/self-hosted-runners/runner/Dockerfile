@@ -11,9 +11,10 @@
 ARG CUDA_TAG=12.4.1-devel-ubuntu22.04
 FROM nvidia/cuda:${CUDA_TAG}
 
-# Pin, but the runner self-updates on connect if GitHub requires a newer build,
-# so a slightly stale pin is fine. Check https://github.com/actions/runner/releases
-ARG RUNNER_VERSION=2.328.0
+# "latest" resolves the newest release at build time. GitHub HARD-rejects
+# deprecated runners ("cannot receive messages") before they can self-update, so
+# never ship a stale pin — leave this as latest unless you must pin a version.
+ARG RUNNER_VERSION=latest
 ARG TARGETARCH=x64
 
 ENV DEBIAN_FRONTEND=noninteractive \
@@ -40,13 +41,20 @@ RUN curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs \
                  --component rustfmt --component clippy \
     && chmod -R a+rwX /opt/rust
 
-# Actions runner.
+# Actions runner. Resolve "latest" via the releases redirect (no API rate limit).
 WORKDIR /home/runner
-RUN curl -fsSL -o runner.tar.gz \
-      https://github.com/actions/runner/releases/download/v${RUNNER_VERSION}/actions-runner-linux-${TARGETARCH}-${RUNNER_VERSION}.tar.gz \
-    && tar xzf runner.tar.gz && rm runner.tar.gz \
-    && ./bin/installdependencies.sh \
-    && chown -R runner:runner /home/runner
+RUN set -eux; \
+    ver="${RUNNER_VERSION}"; \
+    if [ "$ver" = "latest" ]; then \
+      ver=$(curl -sIL -o /dev/null -w '%{url_effective}' \
+            https://github.com/actions/runner/releases/latest | sed 's#.*/tag/v##'); \
+    fi; \
+    echo "installing actions runner v${ver}"; \
+    curl -fsSL -o runner.tar.gz \
+      "https://github.com/actions/runner/releases/download/v${ver}/actions-runner-linux-${TARGETARCH}-${ver}.tar.gz"; \
+    tar xzf runner.tar.gz && rm runner.tar.gz; \
+    ./bin/installdependencies.sh; \
+    chown -R runner:runner /home/runner
 
 COPY entrypoint.sh /entrypoint.sh
 RUN chmod +x /entrypoint.sh
