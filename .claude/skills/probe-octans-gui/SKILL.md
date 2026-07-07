@@ -7,13 +7,14 @@ Octans-gui is an egui node editor. This harness **drives the editor through UI-l
 only** (add node, wire pins, set socket defaults, create structural constructs), tries to
 recreate the built-in demo scenes, and **flags every step the UI has no path for** — the engine
 API can do things the editor can't, and this catches them before you have to. It runs entirely in
-a headless `egui::Context` (`src/uiprobe/`, built on `src/testkit.rs`) — **no window is ever
-opened**.
+a headless `egui::Context` (`crates/octans-gui/src/uiprobe/`, built on
+`crates/octans-gui/src/testkit.rs`) — **no window is ever opened**.
 
 The list of things-to-try is a **register** — data, separate from the harness code and this
 skill — so you extend coverage by editing JSON, not code.
 
-All paths below are relative to `crates/octans-gui/`.
+All paths below are relative to the repo root. The driver resolves the repo via
+`git rev-parse --show-toplevel`, so it works from any directory.
 
 ## Run (agent path)
 
@@ -35,7 +36,7 @@ Equivalent raw command (what the driver runs):
 OCTANS_UIPROBE_MODE=report cargo test -p octans-gui uiprobe -- --nocapture
 ```
 
-## The register — `uiprobe_register.json` (edit this, not the code)
+## The register — `crates/octans-gui/uiprobe_register.json` (edit this, not the code)
 
 ```json
 {
@@ -82,7 +83,8 @@ it loses the node on load (a `round_trip` gap — an actual data-loss bug, not j
 - **v1 covers plain-node scenes** (blank/diagnostics/playground) + the atomic probe list. Composite
   scenes (tracker/strategy/fib/branches/loops) contain Map/Loop/Strategy/BranchSwitch nodes, which
   the harness **notes as unprobed** rather than recreating (their bodies aren't in the graph spec,
-  and container pins are offset by a tab row). Extending to them is future work in `src/uiprobe/probe.rs`.
+  and container pins are offset by a tab row). Extending to them is future work in
+  `crates/octans-gui/src/uiprobe/probe.rs`.
 - **Fidelity:** the testkit renders only the canvas, so wiring/selection are true gestures, while
   add-node and default-editability are checked via the *same predicate the UI uses* (catalog
   membership; the `socket_val` scalar-type set in `inspector.rs`). A detected gap is therefore a
