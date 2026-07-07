@@ -51,9 +51,10 @@ OCTANS_UIPROBE_MODE=report cargo test -p octans-gui uiprobe -- --nocapture
   `diagnostics`, `playground`, and later `tracker`/`strategy`/`branches`/`loops`/`fib`). Each node
   is added from the palette catalog, positioned, and each edge is wired by a real pin-drag; any
   node/edge the UI can't produce becomes a gap.
-- **`probes`** — atomic capability checks. Three kinds: `add_node` (is the type in the palette
+- **`probes`** — atomic capability checks. Four kinds: `add_node` (is the type in the palette
   catalog?), `set_default` (does this port type have a socket editor? only the 9 scalar types do),
-  `structural` (is there a button/zone to create this construct?).
+  `structural` (is there a button/zone to create this construct?), and `round_trip` (add the type,
+  File→Save, File→Load — does it survive, or get dropped for lack of a serde factory?).
 - **`known_gaps`** — the living baseline. `check` mode passes iff the gaps found **exactly equal**
   this set. A newly-found gap (regression, or a probe you just added) fails; a baseline gap that
   started working also fails ("remove it from `known_gaps`"). Add/remove probes freely, then run
@@ -72,7 +73,9 @@ OCTANS_UIPROBE_MODE=report cargo test -p octans-gui uiprobe -- --nocapture
 
 `octans.diag.log_fmt`, `octans.std.vec_const`, `octans.core.switch` are addable via the engine API
 but **absent from the palette catalog**; input-default socket editors exist only for the 9 scalar
-types (so `octans.image`/vector/string have none); there's no UI path to a bare `octans.core.switch`.
+types (so `octans.image`/vector/string have none); there's no UI path to a bare `octans.core.switch`;
+and `octans.std.report` **is** in the palette but has no serde factory, so a saved graph containing
+it loses the node on load (a `round_trip` gap — an actual data-loss bug, not just a missing button).
 
 ## Scope & gotchas
 
