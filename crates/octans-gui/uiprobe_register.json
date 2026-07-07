@@ -16,11 +16,9 @@
   ],
 
   "known_gaps": [
-    "add_node/octans.std.vec_const",
     "add_node/octans.diag.log_fmt",
     "add_node/octans.core.switch",
     "set_default/octans.image",
-    "structural/switch",
-    "round_trip/octans.std.report"
+    "structural/switch"
   ]
 }

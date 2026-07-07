@@ -17,7 +17,7 @@ fn main() {
     });
     let thr = g.add(Threshold);
     let blob = g.add(BlobCount);
-    let rep = g.add(Report { label: "cam0" });
+    let rep = g.add(Report { label: "cam0".into() });
     g.connect(cam, "frame", thr, "image").unwrap();
     g.connect(thr, "mask", blob, "mask").unwrap();
     g.connect(blob, "count", rep, "count").unwrap();
