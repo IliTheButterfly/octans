@@ -153,10 +153,7 @@ pub enum EditAction {
     },
     /// An annotation frame (Ctrl+J) created around a set of members. Forward adds it to
     /// `group_frames`; undo removes it. Frames are view-only (no engine effect).
-    AddFrame {
-        name: String,
-        members: Vec<usize>,
-    },
+    AddFrame { name: String, members: Vec<usize> },
     /// A composite added carrying its FULL `CompositeInfo` (unlike `AddComposite`, which only
     /// stores two branches and so can't represent an N-case switch/strategy or its labels). Used
     /// by composite duplication. Forward rebuilds it into its slot; undo tombstones it.
@@ -450,8 +447,13 @@ impl OctansApp {
                 };
                 let init = (!initial_json.is_null()).then_some(initial_json.clone());
                 if let Some((elem_static, val)) = self.feedback_value(elem, init.as_ref()) {
-                    let _ =
-                        self.swap_feedback(NodeId(*reader), NodeId(*writer), elem_static, val, depth);
+                    let _ = self.swap_feedback(
+                        NodeId(*reader),
+                        NodeId(*writer),
+                        elem_static,
+                        val,
+                        depth,
+                    );
                     if !forward {
                         for (f, fp, t, tp) in dropped_edges {
                             let _ = self.graph.connect(NodeId(*f), fp, NodeId(*t), tp);
@@ -690,10 +692,9 @@ impl OctansApp {
     /// config, which would panic the serde factory on a missing sibling field.
     pub fn add_node_preset(&mut self, type_id: &str, field: &str, option: &str) -> Option<NodeId> {
         let mut config = self.catalog.make(type_id)?.to_json();
-        config.as_object_mut()?.insert(
-            field.to_string(),
-            Value::String(option.to_string()),
-        );
+        config
+            .as_object_mut()?
+            .insert(field.to_string(), Value::String(option.to_string()));
         self.add_node_with_config(type_id, config)
     }
 

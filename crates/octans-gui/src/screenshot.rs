@@ -24,7 +24,9 @@ impl Screenshot {
             .map(|path| Self {
                 path,
                 frame: 0,
-                zoom: std::env::var("OCTANS_ZOOM").ok().and_then(|s| s.parse().ok()),
+                zoom: std::env::var("OCTANS_ZOOM")
+                    .ok()
+                    .and_then(|s| s.parse().ok()),
             })
     }
 }

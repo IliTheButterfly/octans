@@ -487,13 +487,27 @@ impl OctansApp {
                 self.graph
                     .edges()
                     .filter(|e| e.from.0 == sib && e.from_port == name)
-                    .map(|e| (e.from.0, e.from_port.to_string(), e.to.0, e.to_port.to_string()))
+                    .map(|e| {
+                        (
+                            e.from.0,
+                            e.from_port.to_string(),
+                            e.to.0,
+                            e.to_port.to_string(),
+                        )
+                    })
                     .collect()
             } else {
                 self.graph
                     .edges()
                     .filter(|e| e.to.0 == sib && e.to_port == name)
-                    .map(|e| (e.from.0, e.from_port.to_string(), e.to.0, e.to_port.to_string()))
+                    .map(|e| {
+                        (
+                            e.from.0,
+                            e.from_port.to_string(),
+                            e.to.0,
+                            e.to_port.to_string(),
+                        )
+                    })
                     .collect()
             };
             for (f, fp, t, tp) in victims {
@@ -529,7 +543,11 @@ impl OctansApp {
     fn unique_group_port(&self, node_id: usize, base: &str) -> String {
         let existing = self.group_io_ports(node_id);
         let taken = |s: &str| existing.iter().any(|(n, _)| n == s);
-        let base = if base.trim().is_empty() { "value" } else { base };
+        let base = if base.trim().is_empty() {
+            "value"
+        } else {
+            base
+        };
         if !taken(base) {
             return base.to_string();
         }
@@ -676,13 +694,27 @@ impl OctansApp {
             self.graph
                 .edges()
                 .filter(|e| e.from.0 == node_id && e.from_port == name)
-                .map(|e| (e.from.0, e.from_port.to_string(), e.to.0, e.to_port.to_string()))
+                .map(|e| {
+                    (
+                        e.from.0,
+                        e.from_port.to_string(),
+                        e.to.0,
+                        e.to_port.to_string(),
+                    )
+                })
                 .collect()
         } else {
             self.graph
                 .edges()
                 .filter(|e| e.to.0 == node_id && e.to_port == name)
-                .map(|e| (e.from.0, e.from_port.to_string(), e.to.0, e.to_port.to_string()))
+                .map(|e| {
+                    (
+                        e.from.0,
+                        e.from_port.to_string(),
+                        e.to.0,
+                        e.to_port.to_string(),
+                    )
+                })
                 .collect()
         };
         self.set_group_io_ports(node_id, &ports);

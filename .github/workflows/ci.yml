@@ -1,8 +1,9 @@
 name: CI
 
 on:
-  push:
-    branches: [main]
+  # PR-only: direct pushes to main are blocked by the "no push main" ruleset and
+  # every change lands via PR, so a push-to-main run would just re-test the same
+  # commit. Keep publishing/`:latest` builds on push (see build-runner-images).
   pull_request:
     branches: [main]
 

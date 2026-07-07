@@ -187,30 +187,28 @@ pub(crate) fn enum_dropdown(
     if width > 0.0 {
         combo = combo.width(width);
     }
-    combo.show_ui(ui, |ui| {
-        match categorized(options) {
-            Some(groups) => {
-                ui.horizontal_top(|ui| {
-                    for (cat, ops) in &groups {
-                        ui.vertical(|ui| {
-                            ui.strong(*cat);
-                            for o in ops {
-                                if ui.selectable_label(current == o, pretty_op(o)).clicked()
-                                    && current != o
-                                {
-                                    chosen = Some(o.clone());
-                                }
+    combo.show_ui(ui, |ui| match categorized(options) {
+        Some(groups) => {
+            ui.horizontal_top(|ui| {
+                for (cat, ops) in &groups {
+                    ui.vertical(|ui| {
+                        ui.strong(*cat);
+                        for o in ops {
+                            if ui.selectable_label(current == o, pretty_op(o)).clicked()
+                                && current != o
+                            {
+                                chosen = Some(o.clone());
                             }
-                        });
-                        ui.add_space(6.0);
-                    }
-                });
-            }
-            None => {
-                for o in options {
-                    if ui.selectable_label(current == *o, pretty_op(o)).clicked() && current != *o {
-                        chosen = Some((*o).to_string());
-                    }
+                        }
+                    });
+                    ui.add_space(6.0);
+                }
+            });
+        }
+        None => {
+            for o in options {
+                if ui.selectable_label(current == *o, pretty_op(o)).clicked() && current != *o {
+                    chosen = Some((*o).to_string());
                 }
             }
         }
@@ -236,7 +234,8 @@ fn field_widget(
     match kind {
         ParamKind::Enum { options } => {
             let cur = v.as_str().unwrap_or("").to_string();
-            if let Some(picked) = enum_dropdown(ui, ("param-enum", ui.id(), name), &cur, options, 0.0)
+            if let Some(picked) =
+                enum_dropdown(ui, ("param-enum", ui.id(), name), &cur, options, 0.0)
             {
                 *v = Value::String(picked);
                 true
@@ -552,7 +551,13 @@ mod tests {
         let names: Vec<&str> = groups.iter().map(|(c, _)| *c).collect();
         assert_eq!(
             names,
-            vec!["Functions", "Comparison", "Rounding", "Trigonometric", "Conversion"]
+            vec![
+                "Functions",
+                "Comparison",
+                "Rounding",
+                "Trigonometric",
+                "Conversion"
+            ]
         );
         // A small / unknown enum (e.g. a diag level) stays a flat list.
         assert!(categorized(&["debug", "info", "warn"]).is_none());

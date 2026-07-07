@@ -167,10 +167,7 @@ impl Node for VectorReduce {
         vec![PortSpec::new("value", f64::type_spec())]
     }
     fn process(&self, _c: &Context, _l: &mut dyn Any, inputs: &Inputs, outputs: &mut Outputs) {
-        outputs.set(
-            "value",
-            self.eval(pt3_in(inputs, "a"), pt3_in(inputs, "b")),
-        );
+        outputs.set("value", self.eval(pt3_in(inputs, "a"), pt3_in(inputs, "b")));
     }
 }
 

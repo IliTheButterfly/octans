@@ -30,7 +30,11 @@ fn math_arithmetic_and_guards() {
     assert_eq!(math("subtract", 5.0, 3.0, 0.0), 2.0);
     assert_eq!(math("multiply", 4.0, 3.0, 0.0), 12.0);
     assert_eq!(math("divide", 6.0, 3.0, 0.0), 2.0);
-    assert_eq!(math("divide", 1.0, 0.0, 0.0), 0.0, "divide-by-zero is guarded");
+    assert_eq!(
+        math("divide", 1.0, 0.0, 0.0),
+        0.0,
+        "divide-by-zero is guarded"
+    );
     assert_eq!(math("modulo", 7.0, 3.0, 0.0), 1.0);
     assert_eq!(math("modulo", 7.0, 0.0, 0.0), 0.0, "mod-by-zero is guarded");
     assert_eq!(math("power", 2.0, 10.0, 0.0), 1024.0);
@@ -62,13 +66,28 @@ fn math_comparison_and_rounding() {
 #[test]
 fn math_trig_and_conversion() {
     let close = |x: f64, y: f64| (x - y).abs() < 1e-9;
-    assert!(close(math("sin", std::f64::consts::FRAC_PI_2, 0.0, 0.0), 1.0));
+    assert!(close(
+        math("sin", std::f64::consts::FRAC_PI_2, 0.0, 0.0),
+        1.0
+    ));
     assert!(close(math("cos", 0.0, 0.0, 0.0), 1.0));
     assert!(close(math("tan", 0.0, 0.0, 0.0), 0.0));
-    assert!(close(math("atan2", 1.0, 1.0, 0.0), std::f64::consts::FRAC_PI_4));
-    assert!(close(math("radians", 180.0, 0.0, 0.0), std::f64::consts::PI));
-    assert!(close(math("degrees", std::f64::consts::PI, 0.0, 0.0), 180.0));
-    assert!(close(math("asin", 1.0, 0.0, 0.0), std::f64::consts::FRAC_PI_2));
+    assert!(close(
+        math("atan2", 1.0, 1.0, 0.0),
+        std::f64::consts::FRAC_PI_4
+    ));
+    assert!(close(
+        math("radians", 180.0, 0.0, 0.0),
+        std::f64::consts::PI
+    ));
+    assert!(close(
+        math("degrees", std::f64::consts::PI, 0.0, 0.0),
+        180.0
+    ));
+    assert!(close(
+        math("asin", 1.0, 0.0, 0.0),
+        std::f64::consts::FRAC_PI_2
+    ));
 }
 
 #[test]
@@ -110,18 +129,54 @@ fn vmath(op: &str, a: [f64; 3], b: [f64; 3], s: f64) -> [f64; 3] {
 
 #[test]
 fn vector_math_full_op_set() {
-    assert_eq!(vmath("add", [1.0, 2.0, 3.0], [4.0, 5.0, 6.0], 0.0), [5.0, 7.0, 9.0]);
-    assert_eq!(vmath("subtract", [4.0, 5.0, 6.0], [1.0, 2.0, 3.0], 0.0), [3.0, 3.0, 3.0]);
-    assert_eq!(vmath("multiply", [1.0, 2.0, 3.0], [2.0, 2.0, 2.0], 0.0), [2.0, 4.0, 6.0]);
-    assert_eq!(vmath("divide", [4.0, 6.0, 8.0], [2.0, 2.0, 2.0], 0.0), [2.0, 3.0, 4.0]);
-    assert_eq!(vmath("min", [1.0, 5.0, 3.0], [4.0, 2.0, 6.0], 0.0), [1.0, 2.0, 3.0]);
-    assert_eq!(vmath("max", [1.0, 5.0, 3.0], [4.0, 2.0, 6.0], 0.0), [4.0, 5.0, 6.0]);
-    assert_eq!(vmath("negate", [1.0, -2.0, 3.0], [0.0; 3], 0.0), [-1.0, 2.0, -3.0]);
-    assert_eq!(vmath("abs", [-1.0, 2.0, -3.0], [0.0; 3], 0.0), [1.0, 2.0, 3.0]);
-    assert_eq!(vmath("scale", [1.0, 2.0, 3.0], [0.0; 3], 3.0), [3.0, 6.0, 9.0]);
-    assert_eq!(vmath("cross", [1.0, 0.0, 0.0], [0.0, 1.0, 0.0], 0.0), [0.0, 0.0, 1.0]);
-    assert_eq!(vmath("normalize", [3.0, 0.0, 4.0], [0.0; 3], 0.0), [0.6, 0.0, 0.8]);
-    assert_eq!(vmath("lerp", [0.0; 3], [10.0, 20.0, 30.0], 0.5), [5.0, 10.0, 15.0]);
+    assert_eq!(
+        vmath("add", [1.0, 2.0, 3.0], [4.0, 5.0, 6.0], 0.0),
+        [5.0, 7.0, 9.0]
+    );
+    assert_eq!(
+        vmath("subtract", [4.0, 5.0, 6.0], [1.0, 2.0, 3.0], 0.0),
+        [3.0, 3.0, 3.0]
+    );
+    assert_eq!(
+        vmath("multiply", [1.0, 2.0, 3.0], [2.0, 2.0, 2.0], 0.0),
+        [2.0, 4.0, 6.0]
+    );
+    assert_eq!(
+        vmath("divide", [4.0, 6.0, 8.0], [2.0, 2.0, 2.0], 0.0),
+        [2.0, 3.0, 4.0]
+    );
+    assert_eq!(
+        vmath("min", [1.0, 5.0, 3.0], [4.0, 2.0, 6.0], 0.0),
+        [1.0, 2.0, 3.0]
+    );
+    assert_eq!(
+        vmath("max", [1.0, 5.0, 3.0], [4.0, 2.0, 6.0], 0.0),
+        [4.0, 5.0, 6.0]
+    );
+    assert_eq!(
+        vmath("negate", [1.0, -2.0, 3.0], [0.0; 3], 0.0),
+        [-1.0, 2.0, -3.0]
+    );
+    assert_eq!(
+        vmath("abs", [-1.0, 2.0, -3.0], [0.0; 3], 0.0),
+        [1.0, 2.0, 3.0]
+    );
+    assert_eq!(
+        vmath("scale", [1.0, 2.0, 3.0], [0.0; 3], 3.0),
+        [3.0, 6.0, 9.0]
+    );
+    assert_eq!(
+        vmath("cross", [1.0, 0.0, 0.0], [0.0, 1.0, 0.0], 0.0),
+        [0.0, 0.0, 1.0]
+    );
+    assert_eq!(
+        vmath("normalize", [3.0, 0.0, 4.0], [0.0; 3], 0.0),
+        [0.6, 0.0, 0.8]
+    );
+    assert_eq!(
+        vmath("lerp", [0.0; 3], [10.0, 20.0, 30.0], 0.5),
+        [5.0, 10.0, 15.0]
+    );
 }
 
 /// Boolean logic node.
@@ -160,7 +215,10 @@ fn portal_zn_delays_by_n_ticks() {
             .unwrap()
     };
     let v: Vec<f64> = (0..4).map(|_| read(&mut e, &g)).collect();
-    assert_eq!(v[0], 100.0, "tick 0 reads the initial (nothing written 2 ago)");
+    assert_eq!(
+        v[0], 100.0,
+        "tick 0 reads the initial (nothing written 2 ago)"
+    );
     assert_eq!(v[1], 100.0, "tick 1 still the initial");
     assert!(
         v[2] < v[3],

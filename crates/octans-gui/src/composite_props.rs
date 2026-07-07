@@ -157,7 +157,10 @@ impl OctansApp {
     /// Capture the composite nodes in a (sorted) selection for the clipboard: each one's slot in
     /// the flat clipboard spec, its `CompositeInfo`, and the PRIVATE (zone) body specs it uses —
     /// so paste can re-register those and rebuild the closure-backed node.
-    pub(crate) fn capture_clip_composites(&self, sel_sorted: &[usize]) -> Vec<crate::ClipComposite> {
+    pub(crate) fn capture_clip_composites(
+        &self,
+        sel_sorted: &[usize],
+    ) -> Vec<crate::ClipComposite> {
         let mut out = Vec::new();
         for (local, &gid) in sel_sorted.iter().enumerate() {
             if let Some(info) = self.composite_branches.get(&gid) {
@@ -1103,7 +1106,11 @@ mod ux_tests {
         app.apply_feedback_edit_n(reader, writer, "octans.f64", None, 3);
         assert_eq!(app.graph.feedback_depth(reader), Some(3), "delay set to 3");
         app.undo();
-        assert_eq!(app.graph.feedback_depth(reader), Some(1), "undo restores z⁻¹");
+        assert_eq!(
+            app.graph.feedback_depth(reader),
+            Some(1),
+            "undo restores z⁻¹"
+        );
         app.redo();
         assert_eq!(app.graph.feedback_depth(reader), Some(3), "redo re-applies");
     }
@@ -1133,7 +1140,13 @@ mod ux_tests {
     fn feedback_initial_edit_applies_in_place_and_undoes() {
         let mut app = OctansApp::from_scene(SceneKind::Loops);
         let (reader, writer, _) = app.graph.feedbacks().next().unwrap();
-        app.apply_feedback_edit_n(reader, writer, "octans.f64", Some(serde_json::json!(10.0)), 1);
+        app.apply_feedback_edit_n(
+            reader,
+            writer,
+            "octans.f64",
+            Some(serde_json::json!(10.0)),
+            1,
+        );
         assert!(app.edit_error.is_none(), "{:?}", app.edit_error);
 
         let t = app.engine.as_mut().unwrap().run_tick(&app.graph);
@@ -1815,7 +1828,8 @@ mod interface_tests {
             "undo restored the f64 boundary"
         );
         assert!(
-            app.graph.has_edge(NodeId(src.0), "value", NodeId(grp.0), "value"),
+            app.graph
+                .has_edge(NodeId(src.0), "value", NodeId(grp.0), "value"),
             "undo restored the dropped outer wire"
         );
     }

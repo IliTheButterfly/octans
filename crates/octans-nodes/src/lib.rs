@@ -126,8 +126,14 @@ pub fn register_node_types(reg: &mut Registry) {
 pub fn register_std_factories(reg: &mut NodeRegistry) {
     // VecConst is generic → a dispatch factory on the `elem` id (not register_serde).
     reg.register("octans.std.vec_const", |cfg| {
-        let elem = cfg.get("elem").and_then(|v| v.as_str()).unwrap_or("octans.f64");
-        let items = cfg.get("items").cloned().unwrap_or_else(|| serde_json::json!([]));
+        let elem = cfg
+            .get("elem")
+            .and_then(|v| v.as_str())
+            .unwrap_or("octans.f64");
+        let items = cfg
+            .get("items")
+            .cloned()
+            .unwrap_or_else(|| serde_json::json!([]));
         vec_const_dyn(elem, &items)
             .unwrap_or_else(|| Box::new(VecConst::<f64> { items: Vec::new() }))
     });
