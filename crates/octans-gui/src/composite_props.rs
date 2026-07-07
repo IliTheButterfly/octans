@@ -252,6 +252,30 @@ impl OctansApp {
         }
     }
 
+    /// Append a new, empty case to a multi-case composite (switch/strategy) — the "➕ add case"
+    /// action, callable outside the props panel (the UI button and the UI-probe both use this). The
+    /// case gets a fresh independent body whose boundary signature matches the existing cases, so
+    /// the composite rebuilds instead of panicking. Returns whether a case was added.
+    pub(crate) fn add_composite_case(&mut self, cid: usize) -> bool {
+        let Some(info) = self.composite_branches.get(&cid).cloned() else {
+            return false;
+        };
+        let Some(idx) = self.matching_case_body(cid) else {
+            self.edit_error = Some("couldn't build a matching empty case".into());
+            return false;
+        };
+        let name = self.templates[idx].0.clone();
+        let mut after = info;
+        after.branches.push(name);
+        if after.labels.len() < after.branches.len() {
+            after.labels.resize(after.branches.len(), String::new());
+        }
+        let before_n = self.composite_branches.get(&cid).map(|i| i.branches.len());
+        self.apply_composite_edit(cid, after);
+        // apply_composite_edit is a no-op on rebuild failure — confirm the case actually landed.
+        self.composite_branches.get(&cid).map(|i| i.branches.len()) != before_n
+    }
+
     /// Absorb a canvas node INTO a container: append it (type + config, disconnected) to the
     /// container's backing template and remove it from the outer graph — one compound undo. Its
     /// outer wires are dropped (rewire inside via the fullscreen editor). Composites and feedback
@@ -411,6 +435,10 @@ impl OctansApp {
         let live = self.live_branch(sel.0);
         let mut enter_case: Option<usize> = None;
         let mut add_case = false;
+        // Case-tab rename: a per-frame buffer (persisted in `self.case_name_edit`) so the GLOBAL
+        // template rename commits once on Enter / focus loss, not per keystroke.
+        let mut case_edit = self.case_name_edit.take();
+        let mut rename_request: Option<(usize, usize, String)> = None;
         for i in 0..info.branches.len() {
             ui.horizontal(|ui| {
                 if live == Some(i) {
@@ -423,23 +451,29 @@ impl OctansApp {
                 {
                     ui.monospace(format!("{sv}:"));
                 }
-                // Editable display name (Blender lets you name a Switch case).
-                let mut label = info.labels.get(i).cloned().unwrap_or_default();
-                if ui
+                // Editable name — this IS the case's body name (renamed globally on commit).
+                let mut buf = match &case_edit {
+                    Some(((c, j), b)) if *c == sel.0 && *j == i => b.clone(),
+                    _ => info.label_for(i).to_string(),
+                };
+                let resp = ui
                     .add(
-                        egui::TextEdit::singleline(&mut label)
+                        egui::TextEdit::singleline(&mut buf)
                             .desired_width(84.0)
                             .hint_text("name"),
                     )
-                    .on_hover_text("case name shown on the tab")
-                    .changed()
-                {
-                    let mut a = info.clone();
-                    if a.labels.len() < a.branches.len() {
-                        a.labels.resize(a.branches.len(), String::new());
+                    .on_hover_text(
+                        "the case's name — renames its body everywhere (Enter to commit)",
+                    );
+                if resp.gained_focus() || resp.changed() {
+                    case_edit = Some(((sel.0, i), buf.clone()));
+                }
+                if resp.lost_focus() {
+                    if let Some(((c, j), b)) = case_edit.take() {
+                        if c == sel.0 && j == i {
+                            rename_request = Some((c, j, b));
+                        }
                     }
-                    a.labels[i] = label;
-                    after = Some(a);
                 }
                 if ui
                     .small_button("↳ edit")
@@ -468,6 +502,11 @@ impl OctansApp {
                 }
             });
         }
+        // Persist any in-progress tab rename; commit a finished one as a GLOBAL template rename.
+        self.case_name_edit = case_edit;
+        if let Some((cid, i, name)) = rename_request {
+            self.rename_case(cid, i, &name);
+        }
         if n_ary
             && ui
                 .small_button("➕ add case")
@@ -480,17 +519,7 @@ impl OctansApp {
         // cases (a typed passthrough of the switch's own ports) — so the switch rebuilds instead
         // of panicking on a signature mismatch. It's empty/editable; enter it to wire it up.
         if add_case {
-            if let Some(idx) = self.matching_case_body(sel.0) {
-                let name = self.templates[idx].0.clone();
-                let mut a = info.clone();
-                a.branches.push(name);
-                if a.labels.len() < a.branches.len() {
-                    a.labels.resize(a.branches.len(), String::new());
-                }
-                after = Some(a);
-            } else {
-                self.edit_error = Some("couldn't build a matching empty case".into());
-            }
+            self.add_composite_case(sel.0);
         }
         if let Some(i) = enter_case {
             self.branch_tab_of.insert(sel.0, i);

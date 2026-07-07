@@ -11,6 +11,7 @@ use crate::graph::{make_edge, Edge, NodeId};
 use crate::group::GroupTemplate;
 use crate::interp::{run_order, topo_order, Store};
 use crate::node::Node;
+use crate::portal::Portal;
 use crate::registry::Registry;
 use crate::value::{TypeSpec, Value};
 use std::any::Any;
@@ -42,6 +43,9 @@ pub(crate) struct Body {
     pub outputs: Vec<Boundary>,
     /// Per-instance socket values on internal ports (from `GroupBuilder::default_value`).
     defaults: HashMap<(usize, &'static str), Value>,
+    /// Feedback (z⁻ⁿ) portals inside the body. Their reader/writer nodes live in `nodes` (already
+    /// holding a clone of each handle); the composite advances/resets them at its own cadence.
+    portals: Vec<Portal>,
 }
 
 impl Body {
@@ -84,16 +88,13 @@ impl Body {
             inputs,
             outputs,
             defaults: HashMap::new(),
+            portals: Vec::new(),
         }
     }
 
     /// A body that is a whole group: boundary ports become the boundaries.
     pub fn from_group(template: &GroupTemplate) -> Self {
         let gb = template.build_fresh();
-        assert!(
-            gb.portals.is_empty(),
-            "a body group cannot contain portals (v1)"
-        );
         let resolve =
             |map: HashMap<&'static str, (usize, &'static str)>, is_input: bool| -> Vec<Boundary> {
                 map.into_iter()
@@ -147,6 +148,28 @@ impl Body {
                 .into_iter()
                 .map(|(n, p, v)| ((n, p), v))
                 .collect(),
+            portals: gb.portals,
+        }
+    }
+
+    /// Whether this body contains feedback portals (a `Map` refuses these — its shared body runs
+    /// across N parallel lanes, which would alias one delay line).
+    pub fn has_portals(&self) -> bool {
+        !self.portals.is_empty()
+    }
+
+    /// Advance every interior portal's delay line by one step (interior iteration / tick boundary).
+    pub fn swap_portals(&self) {
+        for p in &self.portals {
+            p.swap();
+        }
+    }
+
+    /// Reset every interior portal to its seed — a bounded composite calls this at the top of each
+    /// run so its feedback is fresh per tick rather than carried across ticks.
+    pub fn reset_portals(&self) {
+        for p in &self.portals {
+            p.reset();
         }
     }
 

@@ -38,15 +38,15 @@ pub mod viz;
 pub use catalog::{Catalog, NodeClass};
 pub use context::{Context, Diagnostic, LogLevel};
 pub use control::{
-    BoolSwitch, BoolSwitchBuilder, BranchSwitch, BranchSwitchBuilder, Loop, LoopIndex, Switch,
-    LOOP_INDEX_PORT, LOOP_INDEX_TYPE,
+    BoolSwitch, BoolSwitchBuilder, BranchSwitch, BranchSwitchBuilder, Loop, LoopIndex, SimZone,
+    Switch, LOOP_INDEX_PORT, LOOP_INDEX_TYPE,
 };
 pub use gather::{Gather, Scatter};
 pub use graph::{tombstone, ConnectError, EdgeView, Graph, NodeId, TOMBSTONE_TYPE};
 pub use group::{group, GroupBuilder, GroupInstance, GroupTemplate};
 pub use group_io::{GroupIo, GROUP_INPUT_TYPE, GROUP_OUTPUT_TYPE};
 pub use group_node::GroupNode;
-pub use interp::{CompileError, Fault, Mira, Tick, TuneConfig, TuneResult};
+pub use interp::{CompileError, Fault, Mira, Tick, TuneConfig, TuneResult, Tuner};
 pub use map::Map;
 pub use node::{Inputs, Node, Outputs, PortSpec};
 pub use params::{ParamField, ParamKind, ParamSchema};

@@ -318,6 +318,86 @@ impl OctansApp {
     /// factories plus loop/map/strategy/branch_switch factories closing over the file's
     /// templates (their configs carry `branches` + `count`, baked in by `save_graph`). A factory
     /// with bad data panics — `load_graph` runs the build under `catch_unwind`.
+    /// A template name that doesn't collide with an existing one (Blender's `.001` suffix style),
+    /// treating `keep` (the name being renamed) as free. Empty input becomes `body`.
+    fn unique_template_name(&self, want: &str, keep: &str) -> String {
+        let want = want.trim();
+        let want = if want.is_empty() { "body" } else { want };
+        let taken = |s: &str| s != keep && self.templates.iter().any(|(n, _)| n == s);
+        if !taken(want) {
+            return want.to_string();
+        }
+        (1..)
+            .map(|i| format!("{want}.{i:03}"))
+            .find(|c| !taken(c))
+            .unwrap()
+    }
+
+    /// Rename case `i` of a composite GLOBALLY (its tab label is the body's real name — a body is
+    /// used once in its own context). No-op if unchanged; the new name is uniquified. Undoable.
+    pub(crate) fn rename_case(&mut self, cid: usize, i: usize, new_name: &str) {
+        let Some(old) = self
+            .composite_branches
+            .get(&cid)
+            .and_then(|info| info.branches.get(i).cloned())
+        else {
+            return;
+        };
+        let new = self.unique_template_name(new_name, &old);
+        if new == old {
+            return;
+        }
+        self.push_edit(crate::history::EditAction::RenameTemplate {
+            old: old.clone(),
+            new: new.clone(),
+        });
+        self.rename_template_global(&old, &new);
+    }
+
+    /// Move a template name `from`→`to` everywhere it's referenced: the `templates` entry, the
+    /// `private_bodies` set, every `composite_branches` branch (+ its tab label, so display stays
+    /// in sync), and every nested `{branches:[…]}` baked into other templates' body specs — then
+    /// rebuild the composites now referencing `to`. The rename is its own inverse (swap args).
+    pub(crate) fn rename_template_global(&mut self, from: &str, to: &str) {
+        if from == to {
+            return;
+        }
+        for (n, spec) in self.templates.iter_mut() {
+            if n == from {
+                *n = to.to_string();
+            }
+            // Nested composites bake the branch name into their node config.
+            for node in spec.nodes.iter_mut() {
+                if let Some(arr) = node
+                    .config
+                    .get_mut("branches")
+                    .and_then(|v| v.as_array_mut())
+                {
+                    for b in arr.iter_mut() {
+                        if b.as_str() == Some(from) {
+                            *b = serde_json::Value::String(to.to_string());
+                        }
+                    }
+                }
+            }
+        }
+        if self.private_bodies.remove(from) {
+            self.private_bodies.insert(to.to_string());
+        }
+        for info in self.composite_branches.values_mut() {
+            for (i, b) in info.branches.iter_mut().enumerate() {
+                if b == from {
+                    *b = to.to_string();
+                    if info.labels.len() <= i {
+                        info.labels.resize(i + 1, String::new());
+                    }
+                    info.labels[i] = to.to_string();
+                }
+            }
+        }
+        self.rebuild_composites_using(to);
+    }
+
     /// The node factories used to LOWER a template body to a live graph — the plain serde factories
     /// PLUS composite factories over the current template set, so a body containing a composite
     /// (nested loop/group/switch/strategy) builds. Rebuilt from the live templates each call.
@@ -380,6 +460,11 @@ impl OctansApp {
         facs.register("octans.core.map", move |cfg| {
             let names = cfg_branches(cfg);
             Box::new(Map::group(&tpl(&t, &names[0], &b)))
+        });
+        let (t, b) = (tpls.clone(), base.clone());
+        facs.register("octans.core.sim", move |cfg| {
+            let names = cfg_branches(cfg);
+            Box::new(octans_core::SimZone::group(&tpl(&t, &names[0], &b)))
         });
         let (t, b) = (tpls.clone(), base.clone());
         facs.register("octans.core.strategy", move |cfg| {
@@ -716,6 +801,7 @@ impl OctansApp {
             match kind {
                 "map" => Some(Box::new(Map::group(&tpl))),
                 "loop" => Some(Box::new(Loop::group(count, &tpl))),
+                "sim" => Some(Box::new(octans_core::SimZone::group(&tpl))),
                 "group" => Some(Box::new(octans_core::GroupNode::group(&tpl))),
                 _ => None,
             }

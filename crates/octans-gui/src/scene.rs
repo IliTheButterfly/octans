@@ -33,10 +33,11 @@ pub enum SceneKind {
     Branches,
     Loops,
     Fib,
+    Examples,
 }
 
 impl SceneKind {
-    pub const ALL: [SceneKind; 9] = [
+    pub const ALL: [SceneKind; 10] = [
         SceneKind::Blank,
         SceneKind::Tracker,
         SceneKind::Diagnostics,
@@ -46,6 +47,7 @@ impl SceneKind {
         SceneKind::Branches,
         SceneKind::Loops,
         SceneKind::Fib,
+        SceneKind::Examples,
     ];
 
     pub fn label(self) -> &'static str {
@@ -59,6 +61,7 @@ impl SceneKind {
             SceneKind::Branches => "branches",
             SceneKind::Loops => "loops",
             SceneKind::Fib => "fib strategies",
+            SceneKind::Examples => "loop/sim/map examples",
         }
     }
     pub fn build(self) -> Scene {
@@ -72,6 +75,7 @@ impl SceneKind {
             SceneKind::Branches => branches(),
             SceneKind::Loops => loops(),
             SceneKind::Fib => fib_scene(),
+            SceneKind::Examples => examples(),
         }
     }
 }
@@ -386,12 +390,55 @@ pub fn fib_scene() -> Scene {
     }))
     .unwrap();
 
-    let closed_tpl =
-        GroupTemplate::from_spec("closed", closed.clone(), facs.clone(), g.registry()).unwrap();
-    let binet_tpl = GroupTemplate::from_spec("binet", binet.clone(), facs, g.registry()).unwrap();
+    // fib(n) ITERATIVELY: a nested Loop runs `n` times over (a, b) → (b, a+b) from (0, 1), so the
+    // loop-through `a` ends at fib(n). `n` sets the loop count; the recurrence needs no φ/√5. This
+    // is a composite (a Loop) INSIDE a strategy case — Tab in, then into the loop, to see the body.
+    let fibstep: BodySpec = serde_json::from_value(serde_json::json!({
+        "nodes": [
+            { "type": "octans.core.reroute", "config": { "elem": "octans.f64" } },
+            { "type": "octans.math.math", "config": { "op": "add" } },
+        ],
+        "edges": [ { "from": 0, "from_port": "out", "to": 1, "to_port": "b" } ],
+        "inputs":  [ { "name": "a", "node": 1, "port": "a" },
+                     { "name": "b", "node": 0, "port": "in" } ],
+        "outputs": [ { "name": "a", "node": 0, "port": "out" },
+                     { "name": "b", "node": 1, "port": "value" } ],
+    }))
+    .unwrap();
+    let iterative: BodySpec = serde_json::from_value(serde_json::json!({
+        "nodes": [
+            { "type": "octans.convert.float_to_int", "config": null },
+            { "type": "octans.core.loop", "config": { "branches": ["fibstep"], "count": 25 } },
+            { "type": "octans.math.value", "config": { "value": 0.0 } },
+            { "type": "octans.math.value", "config": { "value": 1.0 } },
+        ],
+        "edges": [
+            { "from": 0, "from_port": "value", "to": 1, "to_port": "count" },
+            { "from": 2, "from_port": "value", "to": 1, "to_port": "a" },
+            { "from": 3, "from_port": "value", "to": 1, "to_port": "b" },
+        ],
+        "inputs":  [ { "name": "n", "node": 0, "port": "value" } ],
+        "outputs": [ { "name": "fib", "node": 1, "port": "a" } ],
+    }))
+    .unwrap();
+
+    // All variants (and the nested loop) lower through composite-AWARE factories so `iterative`'s
+    // Loop node builds from `fibstep`.
+    let templates: Vec<(String, BodySpec)> = vec![
+        ("closed".into(), closed),
+        ("binet".into(), binet),
+        ("iterative".into(), iterative),
+        ("fibstep".into(), fibstep),
+    ];
+    let cfacs = std::sync::Arc::new(crate::OctansApp::composite_factories(&templates, facs));
+    let tpl = |name: &str| {
+        let (n, s) = templates.iter().find(|(t, _)| t == name).unwrap();
+        GroupTemplate::from_spec(n, s.clone(), cfacs.clone(), g.registry()).unwrap()
+    };
     let strat = Strategy::builder()
-        .group("closed", &closed_tpl)
-        .group("binet", &binet_tpl)
+        .group("closed", &tpl("closed"))
+        .group("binet", &tpl("binet"))
+        .group("iterative", &tpl("iterative"))
         .build();
     let handle = strat.handle();
     let s = g.add(strat);
@@ -406,16 +453,16 @@ pub fn fib_scene() -> Scene {
         s.0,
         crate::CompositeInfo {
             kind: "strategy".into(),
-            branches: vec!["closed".into(), "binet".into()],
+            branches: vec!["closed".into(), "binet".into(), "iterative".into()],
             count: 0,
-            labels: vec!["closed".into(), "binet".into()],
+            labels: vec!["closed".into(), "binet".into(), "iterative".into()],
         },
     );
     Scene {
         graph: g,
         engine,
         strategies: vec![(s, handle)],
-        templates: vec![("closed".into(), closed), ("binet".into(), binet)],
+        templates,
         composites,
         frames: Vec::new(),
     }
@@ -732,6 +779,140 @@ impl Node for EchoI32 {
     }
 }
 
+/// A tour of the three body-running composites, each ending in a Log line you can watch — all
+/// editable containers (Tab in to see the body). No tricks: every loop-through value is meaningful.
+///
+/// - **LOOP** — iterative Fibonacci as a *bounded* zone: TWO loop-through values `(a, b) → (a+b, a)`
+///   seeded `(1, 1)`, run 10× → `a = fib`. (No portal, no switch, no LoopIndex node — the state IS
+///   the loop-through pair, so there's nothing to "trick".)
+/// - **SIM** — a counter whose state *persists across ticks*: `s' = s + 1`, seed 0 → 1, 2, 3, …
+/// - **MAP** — square each element of `[2, 3, 4]` in parallel, split back out to read the lanes.
+pub fn examples() -> Scene {
+    use octans_core::{BodySpec, GroupTemplate, Loop, Map, Scatter, SimZone};
+    let facs = std_factories();
+    let mut g = Graph::new(scene_registry());
+    let mut templates: Vec<(String, BodySpec)> = Vec::new();
+    let mut composites = std::collections::HashMap::new();
+
+    // --- LOOP: (a, b) -> (a + b, a). add0=a (b defaults 0), add1=b, add2=a+b; a↔add2, b↔add0. ---
+    let fib: BodySpec = serde_json::from_value(serde_json::json!({
+        "nodes": [
+            { "type": "octans.math.math", "config": { "op": "add" } },
+            { "type": "octans.math.math", "config": { "op": "add" } },
+            { "type": "octans.math.math", "config": { "op": "add" } },
+        ],
+        "edges": [
+            { "from": 0, "from_port": "value", "to": 2, "to_port": "a" },
+            { "from": 1, "from_port": "value", "to": 2, "to_port": "b" },
+        ],
+        "inputs":  [ { "name": "a", "node": 0, "port": "a" },
+                     { "name": "b", "node": 1, "port": "a" } ],
+        "outputs": [ { "name": "a", "node": 2, "port": "value" },
+                     { "name": "b", "node": 0, "port": "value" } ],
+    }))
+    .unwrap();
+    let fib_tpl = GroupTemplate::from_spec("fib", fib.clone(), facs.clone(), g.registry()).unwrap();
+    templates.push(("fib".into(), fib));
+    let (sa, sb) = (
+        g.add(FloatValue { value: 1.0 }),
+        g.add(FloatValue { value: 1.0 }),
+    );
+    let floop = g.add(Loop::group(10, &fib_tpl));
+    g.connect(sa, "value", floop, "a").unwrap();
+    g.connect(sb, "value", floop, "b").unwrap();
+    let flog = g.add(LogFmt::info("loop", "fib(iter) = {{f}}").arg::<f64>("f"));
+    g.connect(floop, "a", flog, "f").unwrap();
+    composites.insert(
+        floop.0,
+        crate::CompositeInfo {
+            kind: "loop".into(),
+            branches: vec!["fib".into()],
+            count: 10,
+            labels: Vec::new(),
+        },
+    );
+
+    // --- SIM: s' = s + 1 (b defaults 1), state persists across ticks. ---
+    let counter: BodySpec = serde_json::from_value(serde_json::json!({
+        "nodes": [ { "type": "octans.math.math", "config": { "op": "add" } } ],
+        "edges": [],
+        "inputs":  [ { "name": "s", "node": 0, "port": "a" } ],
+        "outputs": [ { "name": "s", "node": 0, "port": "value" } ],
+        "defaults": [ { "node": 0, "port": "b", "value": 1.0 } ],
+    }))
+    .unwrap();
+    let counter_tpl =
+        GroupTemplate::from_spec("counter", counter.clone(), facs.clone(), g.registry()).unwrap();
+    templates.push(("counter".into(), counter));
+    let s0 = g.add(FloatValue { value: 0.0 });
+    let sim = g.add(SimZone::group(&counter_tpl));
+    g.connect(s0, "value", sim, "s").unwrap();
+    let slog = g.add(LogFmt::info("sim", "tick count = {{c}}").arg::<f64>("c"));
+    g.connect(sim, "s", slog, "c").unwrap();
+    composites.insert(
+        sim.0,
+        crate::CompositeInfo {
+            kind: "sim".into(),
+            branches: vec!["counter".into()],
+            count: 0,
+            labels: Vec::new(),
+        },
+    );
+
+    // --- MAP: x -> x*x over each lane (reroute fans x into both multiply inputs). ---
+    let square: BodySpec = serde_json::from_value(serde_json::json!({
+        "nodes": [
+            { "type": "octans.core.reroute", "config": { "elem": "octans.f64" } },
+            { "type": "octans.math.math", "config": { "op": "multiply" } },
+        ],
+        "edges": [
+            { "from": 0, "from_port": "out", "to": 1, "to_port": "a" },
+            { "from": 0, "from_port": "out", "to": 1, "to_port": "b" },
+        ],
+        "inputs":  [ { "name": "x", "node": 0, "port": "in" } ],
+        "outputs": [ { "name": "x2", "node": 1, "port": "value" } ],
+    }))
+    .unwrap();
+    let square_tpl =
+        GroupTemplate::from_spec("square", square.clone(), facs, g.registry()).unwrap();
+    templates.push(("square".into(), square));
+    let items = g.add(VecConst::<f64> {
+        items: vec![2.0, 3.0, 4.0],
+    });
+    let map = g.add(Map::group(&square_tpl));
+    g.connect(items, "items", map, "x").unwrap();
+    let scat = g.add(Scatter::new::<f64>(3));
+    g.connect(map, "x2", scat, "items").unwrap();
+    let mlog = g.add(
+        LogFmt::info("map", "[2,3,4]² = {{a}} {{b}} {{c}}")
+            .arg::<f64>("a")
+            .arg::<f64>("b")
+            .arg::<f64>("c"),
+    );
+    g.connect(scat, "out0", mlog, "a").unwrap();
+    g.connect(scat, "out1", mlog, "b").unwrap();
+    g.connect(scat, "out2", mlog, "c").unwrap();
+    composites.insert(
+        map.0,
+        crate::CompositeInfo {
+            kind: "map".into(),
+            branches: vec!["square".into()],
+            count: 0,
+            labels: Vec::new(),
+        },
+    );
+
+    let engine = Mira::compile(&g).expect("examples scene compiles");
+    Scene {
+        graph: g,
+        engine,
+        strategies: Vec::new(),
+        templates,
+        composites,
+        frames: Vec::new(),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -804,6 +985,60 @@ mod tests {
         );
     }
 
+    /// The examples scene: loop computes fib iteratively, sim persists + increments across ticks,
+    /// map squares each lane. Each is an editable composite (kind registered).
+    #[test]
+    fn examples_scene_loop_sim_map_all_compute() {
+        let mut s = SceneKind::Examples.build();
+        let node_by_type = |s: &Scene, ty: &str| {
+            s.graph
+                .nodes()
+                .find(|(_, n)| n.node_type() == ty)
+                .map(|(id, _)| id)
+        };
+        let floop = node_by_type(&s, "octans.core.loop").unwrap();
+        let sim = node_by_type(&s, "octans.core.sim").unwrap();
+        let map = node_by_type(&s, "octans.core.map").unwrap();
+        // composite metadata is registered (all three are editable containers)
+        assert_eq!(s.composites[&floop.0].kind, "loop");
+        assert_eq!(s.composites[&sim.0].kind, "sim");
+        assert_eq!(s.composites[&map.0].kind, "map");
+
+        // tick 1
+        let t1 = s.engine.run_tick(&s.graph);
+        assert!(t1.ok(), "{:?}", t1.faults);
+        // LOOP: (1,1) → 10× (a,b)->(a+b,a) → a = fib(12) = 144
+        assert_eq!(tick_out_f64(&t1, floop, "a"), Some(144.0), "iterative fib");
+        // SIM: seed 0, s' = s+1 → 1 on the first tick
+        assert_eq!(tick_out_f64(&t1, sim, "s"), Some(1.0), "sim tick 1");
+        // MAP: [2,3,4] squared → the vector output has [4,9,16]
+        let squared: Option<Vec<f64>> = t1.output(map, "x2").and_then(|v| {
+            v.downcast_ref::<Vec<octans_core::Value>>().map(|vs| {
+                vs.iter()
+                    .filter_map(|e| e.downcast_ref::<f64>().copied())
+                    .collect()
+            })
+        });
+        assert_eq!(squared, Some(vec![4.0, 9.0, 16.0]), "map squared each lane");
+
+        // SIM persists across ticks: 2, 3 on the next ticks (loop stays 144, deterministic)
+        assert_eq!(
+            tick_out_f64(&s.engine.run_tick(&s.graph), sim, "s"),
+            Some(2.0)
+        );
+        let t3 = s.engine.run_tick(&s.graph);
+        assert_eq!(
+            tick_out_f64(&t3, sim, "s"),
+            Some(3.0),
+            "sim persists across ticks"
+        );
+        assert_eq!(
+            tick_out_f64(&t3, floop, "a"),
+            Some(144.0),
+            "loop is deterministic per tick"
+        );
+    }
+
     #[test]
     fn strategy_scene_exposes_a_tunable_handle() {
         let mut s = SceneKind::Strategy.build();
@@ -830,21 +1065,30 @@ mod tests {
         let mut s = SceneKind::Fib.build();
         assert_eq!(s.strategies.len(), 1);
         // editor metadata so the strategy is a VISIBLE, openable container (was code-authored,
-        // hence un-openable): two branch templates + the composite registration as a strategy.
-        assert_eq!(s.templates.len(), 2, "both variants are data templates");
+        // hence un-openable): three variant templates (+ the nested fibstep loop body) and the
+        // composite registration as a strategy.
+        assert_eq!(
+            s.templates.len(),
+            4,
+            "closed/binet/iterative + fibstep loop body"
+        );
         let info = s.composites.values().next().expect("one composite");
         assert_eq!(info.kind, "strategy");
-        assert_eq!(info.branches, vec!["closed", "binet"]);
+        assert_eq!(info.branches, vec!["closed", "binet", "iterative"]);
         let (node, handle) = s.strategies[0].clone();
         assert_eq!(
             handle.variant_count(),
-            2,
-            "two fib implementations to compare"
+            3,
+            "closed / binet / iterative — three fib implementations to compare"
         );
         let t = s.engine.run_tick(&s.graph);
         let fib = tick_out_f64(&t, node, "fib").expect("fib output");
-        assert_eq!(fib, 75025.0, "fib(25) = 75025");
-        // both variants give the same result → the tuner rejects neither
+        assert_eq!(
+            fib, 75025.0,
+            "fib(25) = 75025 (closed variant, the reference)"
+        );
+        // all three variants give the same result → the tuner rejects none (incl. the iterative
+        // nested-loop variant, proving the nested composite computes the same fib)
         let res = s.engine.tune(
             &s.graph,
             &[(node, handle)],
@@ -856,6 +1100,31 @@ mod tests {
         assert!(
             res[0].rejected.is_empty(),
             "both fib variants are equivalent"
+        );
+    }
+
+    /// The incremental Tuner steps one tick at a time to the same result as the one-shot tune,
+    /// and its progress fraction climbs from 0 to 1.
+    #[test]
+    fn tuner_steps_incrementally_to_completion() {
+        let mut s = SceneKind::Fib.build();
+        let cfg = octans_core::TuneConfig {
+            warmup: 1,
+            trials: 2,
+        };
+        let mut t = octans_core::Tuner::new(&s.strategies, cfg);
+        assert_eq!(t.frac(), 0.0, "no ticks done yet");
+        let mut steps = 0;
+        while !t.step(&mut s.engine, &s.graph) {
+            steps += 1;
+            assert!(steps < 100_000, "terminates");
+        }
+        assert!((t.frac() - 1.0).abs() < 1e-6, "progress reaches 100%");
+        let results = t.into_results();
+        assert_eq!(results.len(), 1);
+        assert!(
+            results[0].rejected.is_empty(),
+            "all three fib variants verify"
         );
     }
 

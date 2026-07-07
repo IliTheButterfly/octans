@@ -740,6 +740,64 @@ mod tests {
     }
 
     /// The fib strategy is a visible, openable container: enter it, edit a branch, exit — the
+    /// Renaming a strategy case renames its backing template GLOBALLY — the branch, the tab label,
+    /// the `templates` entry, `private_bodies`, and the breadcrumb all move to the new name; the
+    /// old name vanishes. One undo restores it.
+    #[test]
+    fn renaming_a_case_renames_the_template_globally() {
+        let mut h = Harness::new(SceneKind::Blank);
+        h.app.add_blank_zone("strategy");
+        let cid = *h.app.composite_branches.keys().next().unwrap();
+        let old = h.app.composite_branches[&cid].branches[1].clone();
+        assert!(
+            old.starts_with('·'),
+            "user-built case is a private ·zoneN body: {old}"
+        );
+
+        h.app.rename_case(cid, 1, "turbo");
+
+        let info = &h.app.composite_branches[&cid];
+        assert_eq!(info.branches[1], "turbo", "branch renamed");
+        assert_eq!(info.labels[1], "turbo", "tab label follows");
+        assert!(
+            h.app.templates.iter().any(|(n, _)| n == "turbo"),
+            "templates entry renamed"
+        );
+        assert!(
+            !h.app.templates.iter().any(|(n, _)| n == &old),
+            "old name gone"
+        );
+        assert!(
+            h.app.private_bodies.contains("turbo"),
+            "private_bodies moved"
+        );
+        assert!(
+            h.app.compile_error.is_none(),
+            "still compiles: {:?}",
+            h.app.compile_error
+        );
+        // the breadcrumb shows the new name when you enter the case
+        h.app.branch_tab_of.insert(cid, 1);
+        h.app.enter_composite(cid);
+        assert!(h.app.edit_stack.last().unwrap().crumb.contains("turbo"));
+        h.app.pop_level();
+
+        // one undo restores the old name everywhere
+        h.app.undo();
+        assert_eq!(
+            h.app.composite_branches[&cid].branches[1], old,
+            "undo restored the branch"
+        );
+        assert!(
+            h.app.templates.iter().any(|(n, _)| n == &old),
+            "undo restored the template"
+        );
+        assert!(
+            !h.app.templates.iter().any(|(n, _)| n == "turbo"),
+            "new name gone after undo"
+        );
+    }
+
     /// change round-trips into the strategy's template (was impossible when code-authored).
     #[test]
     fn fib_strategy_is_openable_and_editable() {
@@ -933,6 +991,13 @@ mod tests {
         let inside = live_nodes(&h);
         assert!(inside >= 4, "body has gi/go + feedback reader/writer");
         h.app.pop_level();
+        // The loop with an interior portal now actually COMPILES (the engine used to assert
+        // "a body group cannot contain portals" → the whole rebuild reverted).
+        assert!(
+            h.app.compile_error.is_none(),
+            "a loop whose body contains a portal compiles: {:?}",
+            h.app.compile_error
+        );
         h.app.enter_composite(cid);
         assert_eq!(
             live_nodes(&h),
@@ -976,6 +1041,48 @@ mod tests {
                 .iter()
                 .map(|p| (p.name, p.ty.id))
                 .collect::<Vec<_>>()
+        );
+    }
+
+    /// A Simulation Zone is a first-class composite: create it, it registers as kind "sim", enters
+    /// for editing, keeps its I/O in lockstep (like a loop), and the graph compiles.
+    #[test]
+    fn sim_zone_is_a_composite_and_keeps_io_matched() {
+        let mut h = Harness::new(SceneKind::Blank);
+        h.app.add_blank_zone("sim");
+        let cid = *h.app.composite_branches.keys().next().unwrap();
+        assert_eq!(h.app.composite_branches[&cid].kind, "sim");
+        assert!(
+            h.app.compile_error.is_none(),
+            "sim zone compiles: {:?}",
+            h.app.compile_error
+        );
+        // node type is the sim composite
+        assert_eq!(
+            h.app.graph.node(NodeId(cid)).unwrap().node_type(),
+            "octans.core.sim"
+        );
+        // enter, add a loop-through port on the input side, exit — in/out stay matched (lockstep)
+        h.app.enter_composite(cid);
+        let gi = h
+            .app
+            .graph
+            .nodes()
+            .find(|(_, n)| n.node_type() == octans_core::GROUP_INPUT_TYPE)
+            .map(|(id, _)| id)
+            .unwrap();
+        h.app.add_group_port(gi.0, "vel", "octans.f64");
+        h.app.pop_level();
+        assert!(
+            h.app.compile_error.is_none(),
+            "sim compiles after an I/O edit"
+        );
+        let node = h.app.graph.node(NodeId(cid)).unwrap();
+        // sim exposes `reset` + the loop-through inputs; inputs (minus reset) == outputs
+        assert_eq!(
+            node.inputs().len() - 1,
+            node.outputs().len(),
+            "sim keeps its fed-back in/out matched"
         );
     }
 

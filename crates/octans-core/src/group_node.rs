@@ -70,5 +70,8 @@ impl Node for GroupNode {
                 outputs.set_value(b.name, v.clone());
             }
         }
+        // A group runs once per tick, so its interior portals are a per-tick z⁻ⁿ delay line
+        // (like a top-level feedback) — advance them once, no reset.
+        self.body.swap_portals();
     }
 }

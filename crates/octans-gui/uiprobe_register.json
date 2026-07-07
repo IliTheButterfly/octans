@@ -1,0 +1,31 @@
+{
+  "_comment": "Register for the UI bug-hunting harness (src/uiprobe/). Edit freely: add scenes to recreate via the UI, add atomic capability probes, and maintain known_gaps as the baseline. See .claude/skills/probe-octans-gui/. known_gaps is seeded from a report-mode run.",
+
+  "scenes": ["blank", "diagnostics", "playground"],
+
+  "scenarios": ["compiles", "ticks", "roundtrip", "enter_exit", "undo_redo", "composite_lifecycle"],
+
+  "probes": [
+    { "kind": "add_node", "target": "octans.std.vec_const" },
+    { "kind": "add_node", "target": "octans.diag.log_fmt" },
+    { "kind": "add_node", "target": "octans.core.switch" },
+    { "kind": "set_default", "ty": "octans.image" },
+    { "kind": "set_default", "ty": "octans.f64" },
+    { "kind": "structural", "target": "switch" },
+    { "kind": "structural", "target": "loop" },
+    { "kind": "round_trip", "target": "octans.std.report" },
+    { "kind": "round_trip", "target": "octans.std.threshold" },
+    { "kind": "strategy_cases", "cases": 3 }
+  ],
+
+  "known_gaps": [
+    "add_node/octans.diag.log_fmt",
+    "add_node/octans.core.switch",
+    "set_default/octans.image",
+    "structural/switch",
+    "scenario/ticks@robustness",
+    "scenario/roundtrip@robustness",
+    "scenario/undo_redo@robustness",
+    "scenario/roundtrip@strategy"
+  ]
+}

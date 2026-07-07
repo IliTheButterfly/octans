@@ -61,6 +61,7 @@ pub(crate) const BOUND_GAP: f32 = 46.0;
 pub(crate) fn kind_icon(kind: &str) -> &'static str {
     match kind {
         "loop" => "🔁",
+        "sim" => "🌀",
         "map" => "∥",
         "strategy" => "⚖",
         "branch_switch" => "🔀",

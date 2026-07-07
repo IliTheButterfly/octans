@@ -23,7 +23,9 @@ fn slice_runs_and_counts_blobs() {
     });
     let thr = g.add(Threshold); // thr param unconnected -> default 128
     let blob = g.add(BlobCount);
-    let rep = g.add(Report { label: "cam0" });
+    let rep = g.add(Report {
+        label: "cam0".into(),
+    });
 
     g.connect(cam, "frame", thr, "image").unwrap();
     g.connect(thr, "mask", blob, "mask").unwrap();
@@ -50,7 +52,7 @@ fn type_mismatch_is_rejected_at_connect_time() {
         h: 16,
         blobs: vec![],
     });
-    let rep = g.add(Report { label: "x" });
+    let rep = g.add(Report { label: "x".into() });
 
     // frame:Image  ->  count:u32   must be refused before anything runs.
     let result = g.connect(cam, "frame", rep, "count");

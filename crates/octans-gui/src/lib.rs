@@ -28,6 +28,8 @@ pub mod templates;
 #[cfg(test)]
 pub(crate) mod testkit;
 pub mod theme;
+#[cfg(test)]
+mod uiprobe;
 pub mod viewport;
 pub mod zone;
 
@@ -265,6 +267,8 @@ pub struct OctansApp {
     // autotuner / strategies (feature 4)
     pub(crate) strategies: Vec<(NodeId, StrategyHandle)>,
     pub(crate) tune_results: HashMap<usize, TuneResult>,
+    /// An in-flight incremental tune, stepped across frames (progress bar). None when idle.
+    pub(crate) tune_run: Option<octans_core::Tuner>,
     pub(crate) tune_warmup: usize,
     pub(crate) tune_trials: usize,
 
@@ -326,6 +330,9 @@ pub struct OctansApp {
     pub(crate) wire_menu: Option<(egui::Pos2, egui::Pos2, usize, String, usize, String)>,
     /// Draft name/type for the "add port" row of the Group I/O editor.
     pub(crate) new_port_name: String,
+    /// In-progress case-tab rename `((composite id, case index), buffer)` — committed on Enter /
+    /// focus loss so a global template rename fires once, not per keystroke.
+    pub(crate) case_name_edit: Option<((usize, usize), String)>,
     pub(crate) new_port_type: String,
     pub(crate) template_counter: usize,
     pub(crate) loop_count: usize,
@@ -510,6 +517,7 @@ impl OctansApp {
             templates: scene.templates,
             private_bodies: HashSet::new(),
             tune_results: HashMap::new(),
+            tune_run: None,
             tune_warmup: 2,
             tune_trials: 5,
             catalog,
@@ -538,6 +546,7 @@ impl OctansApp {
             add_menu_filter: String::new(),
             wire_menu: None,
             new_port_name: String::new(),
+            case_name_edit: None,
             new_port_type: "octans.f64".to_string(),
             loop_count: 3,
             property_renderers: crate::params::PropertyRenderers::default(),
@@ -730,6 +739,7 @@ impl OctansApp {
                 self.graph = graph;
                 self.strategies.clear();
                 self.tune_results.clear();
+                self.tune_run = None;
                 self.selected = None;
                 self.manual_pos.clear();
                 if let Some(arr) = doc.get("layout").and_then(|l| l.as_array()) {
@@ -1294,6 +1304,7 @@ impl OctansApp {
         self.history.clear();
         self.textures.clear();
         self.tune_results.clear();
+        self.tune_run = None;
         self.param_edit = None;
         self.undo_stack.clear();
         self.redo_stack.clear();
@@ -1630,6 +1641,8 @@ impl eframe::App for OctansApp {
                 self.schedule_ui(ui);
             });
         egui::CentralPanel::default().show(ctx, |ui| self.canvas_ui(ui));
+        // A running tune is a modal (blocks background input so a click can't skew the benchmark).
+        self.tune_modal(ctx);
         self.palette_window(ctx);
         self.viewport_window(ctx);
         self.add_menu_window(ctx);

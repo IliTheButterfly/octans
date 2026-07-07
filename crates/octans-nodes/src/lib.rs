@@ -140,6 +140,7 @@ pub fn register_std_factories(reg: &mut NodeRegistry) {
     reg.register_serde::<SyntheticCamera>("octans.std.synthetic_camera");
     reg.register_serde::<Threshold>("octans.std.threshold");
     reg.register_serde::<BlobCount>("octans.std.blob_count");
+    reg.register_serde::<Report>("octans.std.report");
     reg.register_serde::<AutoThreshold>("octans.std.auto_threshold");
     reg.register_serde::<MovingPoint>("octans.track.moving_point");
     reg.register_serde::<CameraSim>("octans.track.camera_sim");
@@ -235,7 +236,13 @@ pub fn register_std_catalog(cat: &mut Catalog) {
     });
     cat.add(|| Threshold);
     cat.add(|| BlobCount);
-    cat.add(|| Report { label: "report" });
+    cat.add(|| Report {
+        label: "report".into(),
+    });
+    // NOTE: LogFmt is intentionally NOT catalogued yet — the UI can't configure its `{{name}}`
+    // template args, so a catalogued default (one `value` arg) can't reproduce the scenes' custom
+    // args (thr/count). Add it here once an arg editor exists (see uiprobe add_node/log_fmt gap).
+    cat.add(|| VecConst::<f64> { items: Vec::new() });
     cat.add(|| AutoThreshold {
         target: 1,
         gain: 1,
@@ -430,11 +437,12 @@ impl AutoThreshold {
 }
 
 /// A sink: prints the blob count. (Later: a viewer / a boundary output of the embedded graph.)
+#[derive(serde::Serialize, serde::Deserialize)]
 pub struct Report {
-    pub label: &'static str,
+    pub label: String,
 }
 
-#[node(id = "octans.std.report")]
+#[node(id = "octans.std.report", serde)]
 impl Report {
     fn process(&self, count: &u32) {
         eprintln!("[{}] blobs detected: {}", self.label, count);
