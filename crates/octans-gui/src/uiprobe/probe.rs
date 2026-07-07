@@ -9,7 +9,7 @@ use super::Finding;
 use crate::scene::SceneKind;
 use crate::testkit::Harness;
 use eframe::egui::pos2;
-use octans_core::NodeId;
+use octans_core::{NodeId, TOMBSTONE_TYPE};
 
 /// Map a register scene name to its `SceneKind`.
 pub(crate) fn scene_kind(name: &str) -> Option<SceneKind> {
@@ -67,6 +67,49 @@ pub(crate) fn run_probe(probe: &Probe) -> Vec<Finding> {
                     capability: "structural".into(),
                     target: target.clone(),
                     reason: "no palette button / zone to create this construct".into(),
+                })]
+            }
+        }
+        Probe::RoundTrip { target } => {
+            // Add it on a blank canvas, File→Save, then File→Load into a fresh blank canvas — does
+            // it survive? A node the palette can add but that has no serde factory is silently
+            // dropped on load (e.g. `octans.std.report`).
+            let mut a = Harness::new(SceneKind::Blank);
+            if a.app.catalog.get(target).is_none() {
+                // Can't even add it — that's an add_node gap; report under that key to dedupe.
+                return vec![Finding::Gap(Gap {
+                    capability: "add_node".into(),
+                    target: target.clone(),
+                    reason: "not in the palette/add-menu catalog".into(),
+                })];
+            }
+            let path = std::env::temp_dir().join(format!(
+                "octans_uiprobe_rt_{}.json",
+                target.replace('.', "_")
+            ));
+            let p = path.to_string_lossy().to_string();
+            a.app.add_node_from_catalog(target);
+            a.app.graph_path = p.clone();
+            a.app.save_graph();
+
+            let mut b = Harness::new(SceneKind::Blank);
+            b.app.graph_path = p.clone();
+            b.app.load_graph();
+            let survived = b
+                .app
+                .graph
+                .nodes()
+                .any(|(_, n)| n.node_type() != TOMBSTONE_TYPE);
+            let _ = std::fs::remove_file(&path);
+
+            if survived {
+                vec![]
+            } else {
+                vec![Finding::Gap(Gap {
+                    capability: "round_trip".into(),
+                    target: target.clone(),
+                    reason: "added from the palette but dropped on save/load (no serde factory)"
+                        .into(),
                 })]
             }
         }

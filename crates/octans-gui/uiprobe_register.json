@@ -10,7 +10,9 @@
     { "kind": "set_default", "ty": "octans.image" },
     { "kind": "set_default", "ty": "octans.f64" },
     { "kind": "structural", "target": "switch" },
-    { "kind": "structural", "target": "loop" }
+    { "kind": "structural", "target": "loop" },
+    { "kind": "round_trip", "target": "octans.std.report" },
+    { "kind": "round_trip", "target": "octans.std.threshold" }
   ],
 
   "known_gaps": [
@@ -18,6 +20,7 @@
     "add_node/octans.diag.log_fmt",
     "add_node/octans.core.switch",
     "set_default/octans.image",
-    "structural/switch"
+    "structural/switch",
+    "round_trip/octans.std.report"
   ]
 }

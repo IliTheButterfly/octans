@@ -29,4 +29,7 @@ pub(crate) enum Probe {
     SetDefault { ty: String },
     /// Is there a UI path to create this structural construct? (gap if no button/zone for it)
     Structural { target: String },
+    /// Add this node type, then File→Save and File→Load — does it survive? (gap if it has no
+    /// serde factory and gets dropped, even though the palette lets you add it)
+    RoundTrip { target: String },
 }
