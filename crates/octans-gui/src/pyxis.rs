@@ -54,9 +54,21 @@ impl OctansApp {
                 }
             } else {
                 let frac = run.frac();
-                ui.add(egui::ProgressBar::new(frac).text(format!("tuning… {:.0}%", frac * 100.0)));
-                ui.ctx().request_repaint();
-                self.tune_run = Some(run);
+                let mut cancel = false;
+                ui.horizontal(|ui| {
+                    if ui.small_button("✕").on_hover_text("cancel tuning").clicked() {
+                        cancel = true;
+                    }
+                    ui.add(
+                        egui::ProgressBar::new(frac).text(format!("tuning… {:.0}%", frac * 100.0)),
+                    );
+                });
+                // Cancel: drop the tuner (it stays `None` from the earlier take) and stop stepping;
+                // the strategy keeps whatever variant was active, results are left unchanged.
+                if !cancel {
+                    ui.ctx().request_repaint();
+                    self.tune_run = Some(run);
+                }
             }
         }
 
