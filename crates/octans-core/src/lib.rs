@@ -38,8 +38,8 @@ pub mod viz;
 pub use catalog::{Catalog, NodeClass};
 pub use context::{Context, Diagnostic, LogLevel};
 pub use control::{
-    BoolSwitch, BoolSwitchBuilder, BranchSwitch, BranchSwitchBuilder, Loop, LoopIndex, Switch,
-    LOOP_INDEX_PORT, LOOP_INDEX_TYPE,
+    BoolSwitch, BoolSwitchBuilder, BranchSwitch, BranchSwitchBuilder, Loop, LoopIndex, SimZone,
+    Switch, LOOP_INDEX_PORT, LOOP_INDEX_TYPE,
 };
 pub use gather::{Gather, Scatter};
 pub use graph::{tombstone, ConnectError, EdgeView, Graph, NodeId, TOMBSTONE_TYPE};

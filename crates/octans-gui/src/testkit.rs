@@ -986,6 +986,38 @@ mod tests {
         );
     }
 
+    /// A Simulation Zone is a first-class composite: create it, it registers as kind "sim", enters
+    /// for editing, keeps its I/O in lockstep (like a loop), and the graph compiles.
+    #[test]
+    fn sim_zone_is_a_composite_and_keeps_io_matched() {
+        let mut h = Harness::new(SceneKind::Blank);
+        h.app.add_blank_zone("sim");
+        let cid = *h.app.composite_branches.keys().next().unwrap();
+        assert_eq!(h.app.composite_branches[&cid].kind, "sim");
+        assert!(h.app.compile_error.is_none(), "sim zone compiles: {:?}", h.app.compile_error);
+        // node type is the sim composite
+        assert_eq!(h.app.graph.node(NodeId(cid)).unwrap().node_type(), "octans.core.sim");
+        // enter, add a loop-through port on the input side, exit — in/out stay matched (lockstep)
+        h.app.enter_composite(cid);
+        let gi = h
+            .app
+            .graph
+            .nodes()
+            .find(|(_, n)| n.node_type() == octans_core::GROUP_INPUT_TYPE)
+            .map(|(id, _)| id)
+            .unwrap();
+        h.app.add_group_port(gi.0, "vel", "octans.f64");
+        h.app.pop_level();
+        assert!(h.app.compile_error.is_none(), "sim compiles after an I/O edit");
+        let node = h.app.graph.node(NodeId(cid)).unwrap();
+        // sim exposes `reset` + the loop-through inputs; inputs (minus reset) == outputs
+        assert_eq!(
+            node.inputs().len() - 1,
+            node.outputs().len(),
+            "sim keeps its fed-back in/out matched"
+        );
+    }
+
     #[test]
     fn loop_add_port_keeps_in_and_out_matched() {
         let mut h = Harness::new(SceneKind::Blank);

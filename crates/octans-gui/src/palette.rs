@@ -55,6 +55,11 @@ impl OctansApp {
                             "a reusable group node — enter to build its body",
                         ),
                         ("🔁 loop", "loop", "a repeat zone (iteration count in 🔧)"),
+                        (
+                            "🌀 sim",
+                            "sim",
+                            "a simulation zone — state persists across ticks (feedback each tick)",
+                        ),
                         ("∥ map", "map", "a data-parallel fan-out over a vector"),
                         (
                             "🔀 switch",
@@ -155,7 +160,7 @@ impl OctansApp {
                 "feedback" => self.add_feedback_ui(),
                 // Blank composites: create an empty template and place a zone over it, so
                 // loops/switches/groups exist BEFORE any template does.
-                "group" | "loop" | "branch_switch" | "bool_switch" | "strategy" | "map" => {
+                "group" | "loop" | "sim" | "branch_switch" | "bool_switch" | "strategy" | "map" => {
                     self.add_blank_zone(type_id)
                 }
                 _ => {

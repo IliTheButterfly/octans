@@ -261,6 +261,138 @@ impl Node for Loop {
     }
 }
 
+/// A **Simulation Zone**: like a [`Loop`] but the state persists ACROSS ticks instead of being a
+/// bounded per-tick iteration. Each output feeds back into its paired input on the *next* tick;
+/// the body runs once per tick, and the boundary inputs only SEED the state on the first tick (or
+/// whenever the `reset` control input is true). Interior feedback portals are continuous (a z⁻ⁿ
+/// across ticks) — no per-tick reset, the opposite of `Loop`. This is the packaged form of a
+/// top-level feedback loop: a stepping simulation (integrators, controllers, cellular automata).
+pub struct SimZone {
+    body: Body,
+    in_sorted: Vec<usize>,
+    out_sorted: Vec<usize>,
+}
+
+struct SimState {
+    seeded: bool,
+    vals: Vec<Value>,
+    body: Vec<Box<dyn Any + Send>>,
+}
+
+impl SimZone {
+    pub fn group(template: &GroupTemplate) -> Self {
+        Self::from_body(Body::from_group(template))
+    }
+
+    fn from_body(body: Body) -> Self {
+        assert!(!body.inputs.is_empty(), "SimZone body needs at least one input");
+        assert_eq!(
+            body.inputs.len(),
+            body.outputs.len(),
+            "SimZone needs matching input/output counts (each output is fed back to its paired \
+             input next tick)"
+        );
+        let mut in_sorted: Vec<usize> = (0..body.inputs.len()).collect();
+        in_sorted.sort_by_key(|&i| body.inputs[i].name);
+        let mut out_sorted: Vec<usize> = (0..body.outputs.len()).collect();
+        out_sorted.sort_by_key(|&i| body.outputs[i].name);
+        for (&i, &o) in in_sorted.iter().zip(&out_sorted) {
+            assert!(
+                body.inputs[i].ty == body.outputs[o].ty,
+                "SimZone pair `{}` -> `{}`: types must match (the output feeds back as the input)",
+                body.outputs[o].name,
+                body.inputs[i].name,
+            );
+        }
+        Self {
+            body,
+            in_sorted,
+            out_sorted,
+        }
+    }
+}
+
+impl Node for SimZone {
+    fn node_type(&self) -> &'static str {
+        "octans.core.sim"
+    }
+    fn control_ports(&self) -> &'static [&'static str] {
+        &["reset"]
+    }
+    fn inputs(&self) -> Vec<PortSpec> {
+        // `reset` re-seeds the state from the boundary inputs this tick (default false).
+        let mut v = vec![PortSpec::with_default(
+            "reset",
+            bool::type_spec(),
+            Value::new(false),
+        )];
+        v.extend(
+            self.body
+                .inputs
+                .iter()
+                .map(|b| PortSpec::new(b.name, b.ty.clone())),
+        );
+        v
+    }
+    fn outputs(&self) -> Vec<PortSpec> {
+        self.body
+            .outputs
+            .iter()
+            .map(|b| PortSpec::new(b.name, b.ty.clone()))
+            .collect()
+    }
+    fn prepare(&self, registry: &Registry) {
+        self.body.prepare(registry);
+    }
+    fn new_local(&self) -> Box<dyn Any + Send> {
+        Box::new(SimState {
+            seeded: false,
+            vals: Vec::new(),
+            body: self.body.new_state(),
+        })
+    }
+    fn process(&self, ctx: &Context, local: &mut dyn Any, inputs: &Inputs, outputs: &mut Outputs) {
+        let st = local
+            .downcast_mut::<SimState>()
+            .expect("SimZone local state is a SimState");
+
+        let reset = inputs
+            .get_value("reset")
+            .and_then(|v| v.downcast_ref::<bool>())
+            .copied()
+            .unwrap_or(false);
+
+        // Seed the persistent state from the boundary inputs on the first tick (or on `reset`).
+        if !st.seeded || reset {
+            st.vals = self
+                .in_sorted
+                .iter()
+                .map(|&i| inputs.value(self.body.inputs[i].name).clone())
+                .collect();
+            st.seeded = true;
+        }
+
+        let mut injected: HashMap<(usize, &'static str), Value> = HashMap::new();
+        for (k, &i) in self.in_sorted.iter().enumerate() {
+            let b = &self.body.inputs[i];
+            injected.insert((b.node, b.port), st.vals[k].clone());
+        }
+        let store = self.body.run(ctx, &mut st.body, &injected);
+        for (k, &o) in self.out_sorted.iter().enumerate() {
+            let b = &self.body.outputs[o];
+            st.vals[k] = store
+                .get(&(b.node, b.port))
+                .cloned()
+                .expect("sim body produced its output");
+        }
+        // Interior portals are a continuous cross-tick delay line (no reset).
+        self.body.swap_portals();
+        for (k, &o) in self.out_sorted.iter().enumerate() {
+            outputs.set_value(self.body.outputs[o].name, st.vals[k].clone());
+        }
+    }
+}
+
 /// Stable id of the loop-iteration source node.
 pub const LOOP_INDEX_TYPE: &str = "octans.core.loop_index";
 

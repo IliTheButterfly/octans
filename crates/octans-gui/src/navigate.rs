@@ -102,6 +102,7 @@ impl OctansApp {
             let kind = match n.type_id.as_str() {
                 "octans.core.loop" => "loop",
                 "octans.core.map" => "map",
+                "octans.core.sim" => "sim",
                 "octans.core.group" => "group",
                 "octans.core.branch_switch" => "branch_switch",
                 "octans.core.bool_switch" => "bool_switch",
@@ -419,14 +420,17 @@ impl OctansApp {
         }
     }
 
-    /// If we're editing inside a LOOP body, the OTHER Group I/O node. A loop's inputs and outputs
-    /// must stay in lockstep — each output feeds back into its paired input, so their port sets
-    /// (names + types) must match, or `Loop::from_body` panics and the rebuild silently reverts
-    /// (the "loop IO always stays float" bug). `None` for groups/switches (independent interfaces).
+    /// If we're editing inside a LOOP or SIM body, the OTHER Group I/O node. Their inputs and
+    /// outputs must stay in lockstep — each output feeds back into its paired input, so the port
+    /// sets (names + types) must match, or `Loop`/`SimZone::from_body` panics and the rebuild
+    /// silently reverts. `None` for groups/switches (independent interfaces).
     fn loop_io_sibling(&self, node_id: usize) -> Option<usize> {
         use octans_core::{GROUP_INPUT_TYPE, GROUP_OUTPUT_TYPE};
         let lvl = self.edit_stack.last()?;
-        if lvl.composite_branches.get(&lvl.composite_id)?.kind != "loop" {
+        if !matches!(
+            lvl.composite_branches.get(&lvl.composite_id)?.kind.as_str(),
+            "loop" | "sim"
+        ) {
             return None;
         }
         let want = match self.graph.node(NodeId(node_id))?.node_type() {

@@ -382,6 +382,11 @@ impl OctansApp {
             Box::new(Map::group(&tpl(&t, &names[0], &b)))
         });
         let (t, b) = (tpls.clone(), base.clone());
+        facs.register("octans.core.sim", move |cfg| {
+            let names = cfg_branches(cfg);
+            Box::new(octans_core::SimZone::group(&tpl(&t, &names[0], &b)))
+        });
+        let (t, b) = (tpls.clone(), base.clone());
         facs.register("octans.core.strategy", move |cfg| {
             let names = cfg_branches(cfg);
             let mut builder = octans_core::Strategy::builder();
@@ -716,6 +721,7 @@ impl OctansApp {
             match kind {
                 "map" => Some(Box::new(Map::group(&tpl))),
                 "loop" => Some(Box::new(Loop::group(count, &tpl))),
+                "sim" => Some(Box::new(octans_core::SimZone::group(&tpl))),
                 "group" => Some(Box::new(octans_core::GroupNode::group(&tpl))),
                 _ => None,
             }
