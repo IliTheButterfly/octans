@@ -1,0 +1,170 @@
+//! The probe drivers: recreate a built-in scene through UI actions, and run atomic capability
+//! probes. Both emit [`Finding`]s.
+
+use super::actions::{
+    catalog_has, Gap, UiActions, COMPOSITE_TYPES, SOCKET_EDITABLE, STRUCTURAL_UI,
+};
+use super::register::Probe;
+use super::Finding;
+use crate::scene::SceneKind;
+use crate::testkit::Harness;
+use eframe::egui::pos2;
+use octans_core::NodeId;
+
+/// Map a register scene name to its `SceneKind`.
+pub(crate) fn scene_kind(name: &str) -> Option<SceneKind> {
+    Some(match name {
+        "blank" => SceneKind::Blank,
+        "tracker" => SceneKind::Tracker,
+        "diagnostics" => SceneKind::Diagnostics,
+        "robustness" => SceneKind::Robustness,
+        "strategy" => SceneKind::Strategy,
+        "playground" => SceneKind::Playground,
+        "branches" => SceneKind::Branches,
+        "loops" => SceneKind::Loops,
+        "fib" => SceneKind::Fib,
+        _ => return None,
+    })
+}
+
+/// Run one atomic capability probe.
+pub(crate) fn run_probe(probe: &Probe) -> Vec<Finding> {
+    match probe {
+        Probe::AddNode { target } => {
+            // A fresh blank app carries the real palette catalog.
+            let h = Harness::new(SceneKind::Blank);
+            if catalog_has(&h, target) {
+                vec![]
+            } else {
+                let reason = if COMPOSITE_TYPES.contains(&target.as_str()) {
+                    "composite — only creatable via a zone/capture button, not the add-menu"
+                } else {
+                    "not in the palette/add-menu catalog"
+                };
+                vec![Finding::Gap(Gap {
+                    capability: "add_node".into(),
+                    target: target.clone(),
+                    reason: reason.into(),
+                })]
+            }
+        }
+        Probe::SetDefault { ty } => {
+            if SOCKET_EDITABLE.contains(&ty.as_str()) {
+                vec![]
+            } else {
+                vec![Finding::Gap(Gap {
+                    capability: "set_default".into(),
+                    target: ty.clone(),
+                    reason: "no socket editor for this port type (only 9 scalar types)".into(),
+                })]
+            }
+        }
+        Probe::Structural { target } => {
+            if STRUCTURAL_UI.contains(&target.as_str()) {
+                vec![]
+            } else {
+                vec![Finding::Gap(Gap {
+                    capability: "structural".into(),
+                    target: target.clone(),
+                    reason: "no palette button / zone to create this construct".into(),
+                })]
+            }
+        }
+    }
+}
+
+/// Recreate `kind`'s reference graph using only UI actions and report every step the UI can't do.
+///
+/// v1 handles plain-node scenes: it adds each node (in order, on a Blank canvas so `NodeId`s align
+/// with the reference), positions them on a grid, drags each edge, and checks each socket default's
+/// editability. Composite nodes are noted as unprobed (deferred); a scene containing an uncatalogued
+/// non-composite node type (e.g. `robustness`'s local demo structs) is skipped as un-recreatable.
+pub(crate) fn recreate_scene(name: &str, kind: SceneKind) -> Vec<Finding> {
+    let mut findings = Vec::new();
+    let reference = kind.build();
+    let spec = reference.graph.to_spec();
+
+    let mut h = Harness::new(SceneKind::Blank);
+    // reference index -> recreated NodeId (None if the add gapped or the node is a composite).
+    let mut map: Vec<Option<NodeId>> = Vec::with_capacity(spec.nodes.len());
+
+    // 1. Add nodes in reference order.
+    for ns in &spec.nodes {
+        if COMPOSITE_TYPES.contains(&ns.type_id.as_str()) {
+            findings.push(Finding::Note {
+                scene: name.into(),
+                detail: format!(
+                    "unprobed composite `{}` (v1 covers plain nodes)",
+                    ns.type_id
+                ),
+            });
+            map.push(None);
+            continue;
+        }
+        let mut ua = UiActions { h: &mut h };
+        match ua.try_add(&ns.type_id) {
+            Ok(id) => map.push(Some(id)),
+            Err(g) => {
+                findings.push(Finding::Gap(g));
+                map.push(None);
+            }
+        }
+    }
+
+    // 2. Position added nodes so pins are on-screen and unambiguous.
+    place_grid(&mut h, &map);
+
+    // 3. Wire each edge whose endpoints were both added (an endpoint that gapped is expected-absent).
+    for e in &spec.edges {
+        let (Some(from), Some(to)) = (map[e.from], map[e.to]) else {
+            continue;
+        };
+        let mut ua = UiActions { h: &mut h };
+        if let Err(g) = ua.try_wire(from, &e.from_port, to, &e.to_port) {
+            findings.push(Finding::Gap(g));
+        }
+    }
+
+    // 4. Check each socket default's editability (plain v1 scenes have none, but be honest if they do).
+    for d in &spec.defaults {
+        let Some(node) = map[d.node] else { continue };
+        let ty = h.app.graph.node(node).and_then(|n| {
+            n.inputs()
+                .into_iter()
+                .find(|p| p.name == d.port)
+                .map(|p| p.ty.id)
+        });
+        if let Some(ty) = ty {
+            if !SOCKET_EDITABLE.contains(&ty) {
+                findings.push(Finding::Gap(Gap {
+                    capability: "set_default".into(),
+                    target: ty.to_string(),
+                    reason: format!("port `{}` default has no socket editor", d.port),
+                }));
+            }
+        }
+    }
+
+    findings
+}
+
+/// Lay added nodes out on a grid (world coords ≈ screen at the default camera), well-spaced so the
+/// nearest-pin search can't confuse neighbours. Uses the same `manual_pos` + `relayout` recipe as
+/// the passing `drag_output_pin_to_input_connects` test.
+fn place_grid(h: &mut Harness, map: &[Option<NodeId>]) {
+    const COLS: usize = 4;
+    const DX: f32 = 270.0;
+    const DY: f32 = 170.0;
+    const X0: f32 = 60.0;
+    const Y0: f32 = 90.0;
+    for (k, id) in map.iter().flatten().enumerate() {
+        let c = (k % COLS) as f32;
+        let r = (k / COLS) as f32;
+        h.app
+            .manual_pos
+            .insert(id.0, pos2(X0 + c * DX, Y0 + r * DY));
+    }
+    h.app.relayout();
+    h.frame();
+    h.frame();
+}

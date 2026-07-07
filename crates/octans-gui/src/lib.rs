@@ -28,6 +28,8 @@ pub mod templates;
 #[cfg(test)]
 pub(crate) mod testkit;
 pub mod theme;
+#[cfg(test)]
+mod uiprobe;
 pub mod viewport;
 pub mod zone;
 

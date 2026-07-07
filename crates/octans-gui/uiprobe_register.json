@@ -1,0 +1,23 @@
+{
+  "_comment": "Register for the UI bug-hunting harness (src/uiprobe/). Edit freely: add scenes to recreate via the UI, add atomic capability probes, and maintain known_gaps as the baseline. See .claude/skills/probe-octans-gui/. known_gaps is seeded from a report-mode run.",
+
+  "scenes": ["blank", "diagnostics", "playground"],
+
+  "probes": [
+    { "kind": "add_node", "target": "octans.std.vec_const" },
+    { "kind": "add_node", "target": "octans.diag.log_fmt" },
+    { "kind": "add_node", "target": "octans.core.switch" },
+    { "kind": "set_default", "ty": "octans.image" },
+    { "kind": "set_default", "ty": "octans.f64" },
+    { "kind": "structural", "target": "switch" },
+    { "kind": "structural", "target": "loop" }
+  ],
+
+  "known_gaps": [
+    "add_node/octans.std.vec_const",
+    "add_node/octans.diag.log_fmt",
+    "add_node/octans.core.switch",
+    "set_default/octans.image",
+    "structural/switch"
+  ]
+}
