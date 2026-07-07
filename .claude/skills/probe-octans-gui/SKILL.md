@@ -40,22 +40,32 @@ OCTANS_UIPROBE_MODE=report cargo test -p octans-gui uiprobe -- --nocapture
 
 ```json
 {
-  "scenes":  ["blank", "diagnostics", "playground"],
-  "probes":  [ {"kind":"add_node","target":"octans.std.vec_const"},
-               {"kind":"set_default","ty":"octans.image"},
-               {"kind":"structural","target":"switch"} ],
-  "known_gaps": [ "add_node/octans.std.vec_const", "set_default/octans.image", "structural/switch" ]
+  "scenes":     ["blank", "diagnostics", "playground"],
+  "scenarios":  ["compiles", "ticks", "roundtrip", "enter_exit", "undo_redo", "composite_lifecycle"],
+  "probes":     [ {"kind":"add_node","target":"octans.std.vec_const"},
+                  {"kind":"set_default","ty":"octans.image"},
+                  {"kind":"structural","target":"switch"},
+                  {"kind":"round_trip","target":"octans.std.report"},
+                  {"kind":"strategy_cases","cases":3} ],
+  "known_gaps": [ "set_default/octans.image", "structural/switch", "scenario/roundtrip@strategy" ]
 }
 ```
 
-- **`scenes`** — built-in scenes to recreate via the UI (by `SceneKind` name: `blank`,
-  `diagnostics`, `playground`, and later `tracker`/`strategy`/`branches`/`loops`/`fib`). Each node
-  is added from the palette catalog, positioned, and each edge is wired by a real pin-drag; any
-  node/edge the UI can't produce becomes a gap.
-- **`probes`** — atomic capability checks. Four kinds: `add_node` (is the type in the palette
-  catalog?), `set_default` (does this port type have a socket editor? only the 9 scalar types do),
-  `structural` (is there a button/zone to create this construct?), and `round_trip` (add the type,
-  File→Save, File→Load — does it survive, or get dropped for lack of a serde factory?).
+- **`scenes`** — plain-node scenes to recreate via the UI (by `SceneKind` name). Each node is added
+  from the palette catalog, positioned, and each edge is wired by a real pin-drag; anything the UI
+  can't produce becomes a gap. Keep this to plain scenes — composite scenes are covered far more
+  reliably by `scenarios` (recreating a composite scene from scratch is noisy/fragile).
+- **`scenarios`** — general GUI-bug checks that drive a real UI flow across *all* built-in scenes
+  and assert an invariant (reliable — no false positives). Names: `compiles`, `ticks` (runs a tick,
+  flags faults), `roundtrip` (File-save→load preserves the graph), `enter_exit` (every composite
+  enters+exits without breaking compile), `undo_redo` (delete→undo→redo round-trips),
+  `composite_lifecycle` (author each of the 7 composite kinds from scratch, edit, save/load). This
+  is the broad tripwire — a change that breaks any scene shows up here. Add scenarios in
+  `src/uiprobe/scenarios.rs` (`run_scenario`), then enable by name.
+- **`probes`** — atomic capability checks. Kinds: `add_node` (in the palette catalog?),
+  `set_default` (does this port type have a socket editor? only 9 scalar types do), `structural`
+  (a button/zone to create this construct?), `round_trip` (add → save → load — does it survive?),
+  and `strategy_cases` (build an N-case Strategy via the UI, editing each case body).
 - **`known_gaps`** — the living baseline. `check` mode passes iff the gaps found **exactly equal**
   this set. A newly-found gap (regression, or a probe you just added) fails; a baseline gap that
   started working also fails ("remove it from `known_gaps`"). Add/remove probes freely, then run
@@ -70,21 +80,25 @@ OCTANS_UIPROBE_MODE=report cargo test -p octans-gui uiprobe -- --nocapture
 3. Fix the editor, re-run `report`; when a gap disappears, delete it from `known_gaps`.
 4. `probe.sh check` is the regression gate — wire it into CI alongside `cargo test`.
 
-## What it currently finds (v1 baseline)
+## Notable bugs it has found
 
-`octans.diag.log_fmt`, `octans.std.vec_const`, `octans.core.switch` are addable via the engine API
-but **absent from the palette catalog**; input-default socket editors exist only for the 9 scalar
-types (so `octans.image`/vector/string have none); there's no UI path to a bare `octans.core.switch`;
-and `octans.std.report` **is** in the palette but has no serde factory, so a saved graph containing
-it loses the node on load (a `round_trip` gap — an actual data-loss bug, not just a missing button).
+- **`scenario/roundtrip@strategy`** — the strategy scene does **not** survive save→load: reloading
+  its saved file fails with `TypeMismatch octans.track.px → octans.f64`. Map/diagnostics round-trip
+  fine, so it's strategy-specific composite serialization — a real "save your work, reopen, it's
+  broken" bug. (Baselined so `check` stays green; a genuine one to fix.)
+- Palette/catalog gaps: `octans.diag.log_fmt`, `octans.core.switch` (and historically `vec_const`)
+  are engine-addable but absent from the palette; non-scalar input defaults have no socket editor;
+  no UI path to a bare `octans.core.switch`.
+- The three `robustness` scenario findings are fixture limits (its `demo.*` nodes aren't registered,
+  so they can't re-create on undo/load), not editor bugs — baselined.
 
 ## Scope & gotchas
 
-- **v1 covers plain-node scenes** (blank/diagnostics/playground) + the atomic probe list. Composite
-  scenes (tracker/strategy/fib/branches/loops) contain Map/Loop/Strategy/BranchSwitch nodes, which
-  the harness **notes as unprobed** rather than recreating (their bodies aren't in the graph spec,
-  and container pins are offset by a tab row). Extending to them is future work in
-  `crates/octans-gui/src/uiprobe/probe.rs`.
+- **Scene recreation (`scenes`) covers plain-node scenes** (blank/diagnostics/playground). Composite
+  scenes (tracker/strategy/fib/branches/loops) are covered by the **scenario battery** instead
+  (compiles/ticks/roundtrip/enter_exit/composite_lifecycle) — recreating a composite scene from
+  scratch is fragile (capture leaves leftover nodes; container pins are tab-row offset), so the
+  scenarios assert invariants on them rather than byte-reproducing them.
 - **Fidelity:** the testkit renders only the canvas, so wiring/selection are true gestures, while
   add-node and default-editability are checked via the *same predicate the UI uses* (catalog
   membership; the `socket_val` scalar-type set in `inspector.rs`). A detected gap is therefore a
