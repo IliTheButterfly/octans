@@ -151,7 +151,11 @@ fn run_strategy_cases(cases: usize) -> Vec<Finding> {
         if !h.app.add_composite_case(cid) {
             findings.push(gap(
                 &format!("add_case@{before}"),
-                format!("UI couldn't append case #{} ({:?})", before + 1, h.app.edit_error),
+                format!(
+                    "UI couldn't append case #{} ({:?})",
+                    before + 1,
+                    h.app.edit_error
+                ),
             ));
             return findings;
         }

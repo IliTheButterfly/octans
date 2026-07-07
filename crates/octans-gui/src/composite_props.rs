@@ -462,7 +462,9 @@ impl OctansApp {
                             .desired_width(84.0)
                             .hint_text("name"),
                     )
-                    .on_hover_text("the case's name — renames its body everywhere (Enter to commit)");
+                    .on_hover_text(
+                        "the case's name — renames its body everywhere (Enter to commit)",
+                    );
                 if resp.gained_focus() || resp.changed() {
                     case_edit = Some(((sel.0, i), buf.clone()));
                 }

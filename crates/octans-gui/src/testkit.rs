@@ -749,17 +749,33 @@ mod tests {
         h.app.add_blank_zone("strategy");
         let cid = *h.app.composite_branches.keys().next().unwrap();
         let old = h.app.composite_branches[&cid].branches[1].clone();
-        assert!(old.starts_with('·'), "user-built case is a private ·zoneN body: {old}");
+        assert!(
+            old.starts_with('·'),
+            "user-built case is a private ·zoneN body: {old}"
+        );
 
         h.app.rename_case(cid, 1, "turbo");
 
         let info = &h.app.composite_branches[&cid];
         assert_eq!(info.branches[1], "turbo", "branch renamed");
         assert_eq!(info.labels[1], "turbo", "tab label follows");
-        assert!(h.app.templates.iter().any(|(n, _)| n == "turbo"), "templates entry renamed");
-        assert!(!h.app.templates.iter().any(|(n, _)| n == &old), "old name gone");
-        assert!(h.app.private_bodies.contains("turbo"), "private_bodies moved");
-        assert!(h.app.compile_error.is_none(), "still compiles: {:?}", h.app.compile_error);
+        assert!(
+            h.app.templates.iter().any(|(n, _)| n == "turbo"),
+            "templates entry renamed"
+        );
+        assert!(
+            !h.app.templates.iter().any(|(n, _)| n == &old),
+            "old name gone"
+        );
+        assert!(
+            h.app.private_bodies.contains("turbo"),
+            "private_bodies moved"
+        );
+        assert!(
+            h.app.compile_error.is_none(),
+            "still compiles: {:?}",
+            h.app.compile_error
+        );
         // the breadcrumb shows the new name when you enter the case
         h.app.branch_tab_of.insert(cid, 1);
         h.app.enter_composite(cid);
@@ -768,9 +784,18 @@ mod tests {
 
         // one undo restores the old name everywhere
         h.app.undo();
-        assert_eq!(h.app.composite_branches[&cid].branches[1], old, "undo restored the branch");
-        assert!(h.app.templates.iter().any(|(n, _)| n == &old), "undo restored the template");
-        assert!(!h.app.templates.iter().any(|(n, _)| n == "turbo"), "new name gone after undo");
+        assert_eq!(
+            h.app.composite_branches[&cid].branches[1], old,
+            "undo restored the branch"
+        );
+        assert!(
+            h.app.templates.iter().any(|(n, _)| n == &old),
+            "undo restored the template"
+        );
+        assert!(
+            !h.app.templates.iter().any(|(n, _)| n == "turbo"),
+            "new name gone after undo"
+        );
     }
 
     /// change round-trips into the strategy's template (was impossible when code-authored).

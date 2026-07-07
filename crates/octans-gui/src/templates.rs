@@ -323,8 +323,7 @@ impl OctansApp {
     fn unique_template_name(&self, want: &str, keep: &str) -> String {
         let want = want.trim();
         let want = if want.is_empty() { "body" } else { want };
-        let taken =
-            |s: &str| s != keep && self.templates.iter().any(|(n, _)| n == s);
+        let taken = |s: &str| s != keep && self.templates.iter().any(|(n, _)| n == s);
         if !taken(want) {
             return want.to_string();
         }
@@ -369,7 +368,11 @@ impl OctansApp {
             }
             // Nested composites bake the branch name into their node config.
             for node in spec.nodes.iter_mut() {
-                if let Some(arr) = node.config.get_mut("branches").and_then(|v| v.as_array_mut()) {
+                if let Some(arr) = node
+                    .config
+                    .get_mut("branches")
+                    .and_then(|v| v.as_array_mut())
+                {
                     for b in arr.iter_mut() {
                         if b.as_str() == Some(from) {
                             *b = serde_json::Value::String(to.to_string());

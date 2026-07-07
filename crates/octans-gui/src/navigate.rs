@@ -158,7 +158,11 @@ impl OctansApp {
         };
         // The breadcrumb shows the case's tab LABEL when set (the branch template is an internal
         // `·zoneN`); `name` stays the template key used to rebuild on exit.
-        let crumb = format!("{} {}", crate::containers::kind_icon(&info.kind), info.label_for(tab));
+        let crumb = format!(
+            "{} {}",
+            crate::containers::kind_icon(&info.kind),
+            info.label_for(tab)
+        );
 
         // Swap the parent document out into a saved level; install the child document.
         let level = EditLevel {

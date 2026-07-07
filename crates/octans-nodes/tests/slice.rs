@@ -23,7 +23,9 @@ fn slice_runs_and_counts_blobs() {
     });
     let thr = g.add(Threshold); // thr param unconnected -> default 128
     let blob = g.add(BlobCount);
-    let rep = g.add(Report { label: "cam0".into() });
+    let rep = g.add(Report {
+        label: "cam0".into(),
+    });
 
     g.connect(cam, "frame", thr, "image").unwrap();
     g.connect(thr, "mask", blob, "mask").unwrap();

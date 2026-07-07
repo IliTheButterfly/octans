@@ -813,7 +813,10 @@ pub fn examples() -> Scene {
     .unwrap();
     let fib_tpl = GroupTemplate::from_spec("fib", fib.clone(), facs.clone(), g.registry()).unwrap();
     templates.push(("fib".into(), fib));
-    let (sa, sb) = (g.add(FloatValue { value: 1.0 }), g.add(FloatValue { value: 1.0 }));
+    let (sa, sb) = (
+        g.add(FloatValue { value: 1.0 }),
+        g.add(FloatValue { value: 1.0 }),
+    );
     let floop = g.add(Loop::group(10, &fib_tpl));
     g.connect(sa, "value", floop, "a").unwrap();
     g.connect(sb, "value", floop, "b").unwrap();
@@ -988,7 +991,10 @@ mod tests {
     fn examples_scene_loop_sim_map_all_compute() {
         let mut s = SceneKind::Examples.build();
         let node_by_type = |s: &Scene, ty: &str| {
-            s.graph.nodes().find(|(_, n)| n.node_type() == ty).map(|(id, _)| id)
+            s.graph
+                .nodes()
+                .find(|(_, n)| n.node_type() == ty)
+                .map(|(id, _)| id)
         };
         let floop = node_by_type(&s, "octans.core.loop").unwrap();
         let sim = node_by_type(&s, "octans.core.sim").unwrap();
@@ -1008,16 +1014,29 @@ mod tests {
         // MAP: [2,3,4] squared → the vector output has [4,9,16]
         let squared: Option<Vec<f64>> = t1.output(map, "x2").and_then(|v| {
             v.downcast_ref::<Vec<octans_core::Value>>().map(|vs| {
-                vs.iter().filter_map(|e| e.downcast_ref::<f64>().copied()).collect()
+                vs.iter()
+                    .filter_map(|e| e.downcast_ref::<f64>().copied())
+                    .collect()
             })
         });
         assert_eq!(squared, Some(vec![4.0, 9.0, 16.0]), "map squared each lane");
 
         // SIM persists across ticks: 2, 3 on the next ticks (loop stays 144, deterministic)
-        assert_eq!(tick_out_f64(&s.engine.run_tick(&s.graph), sim, "s"), Some(2.0));
+        assert_eq!(
+            tick_out_f64(&s.engine.run_tick(&s.graph), sim, "s"),
+            Some(2.0)
+        );
         let t3 = s.engine.run_tick(&s.graph);
-        assert_eq!(tick_out_f64(&t3, sim, "s"), Some(3.0), "sim persists across ticks");
-        assert_eq!(tick_out_f64(&t3, floop, "a"), Some(144.0), "loop is deterministic per tick");
+        assert_eq!(
+            tick_out_f64(&t3, sim, "s"),
+            Some(3.0),
+            "sim persists across ticks"
+        );
+        assert_eq!(
+            tick_out_f64(&t3, floop, "a"),
+            Some(144.0),
+            "loop is deterministic per tick"
+        );
     }
 
     #[test]
@@ -1048,7 +1067,11 @@ mod tests {
         // editor metadata so the strategy is a VISIBLE, openable container (was code-authored,
         // hence un-openable): three variant templates (+ the nested fibstep loop body) and the
         // composite registration as a strategy.
-        assert_eq!(s.templates.len(), 4, "closed/binet/iterative + fibstep loop body");
+        assert_eq!(
+            s.templates.len(),
+            4,
+            "closed/binet/iterative + fibstep loop body"
+        );
         let info = s.composites.values().next().expect("one composite");
         assert_eq!(info.kind, "strategy");
         assert_eq!(info.branches, vec!["closed", "binet", "iterative"]);
@@ -1060,7 +1083,10 @@ mod tests {
         );
         let t = s.engine.run_tick(&s.graph);
         let fib = tick_out_f64(&t, node, "fib").expect("fib output");
-        assert_eq!(fib, 75025.0, "fib(25) = 75025 (closed variant, the reference)");
+        assert_eq!(
+            fib, 75025.0,
+            "fib(25) = 75025 (closed variant, the reference)"
+        );
         // all three variants give the same result → the tuner rejects none (incl. the iterative
         // nested-loop variant, proving the nested composite computes the same fib)
         let res = s.engine.tune(
@@ -1082,7 +1108,10 @@ mod tests {
     #[test]
     fn tuner_steps_incrementally_to_completion() {
         let mut s = SceneKind::Fib.build();
-        let cfg = octans_core::TuneConfig { warmup: 1, trials: 2 };
+        let cfg = octans_core::TuneConfig {
+            warmup: 1,
+            trials: 2,
+        };
         let mut t = octans_core::Tuner::new(&s.strategies, cfg);
         assert_eq!(t.frac(), 0.0, "no ticks done yet");
         let mut steps = 0;
@@ -1093,7 +1122,10 @@ mod tests {
         assert!((t.frac() - 1.0).abs() < 1e-6, "progress reaches 100%");
         let results = t.into_results();
         assert_eq!(results.len(), 1);
-        assert!(results[0].rejected.is_empty(), "all three fib variants verify");
+        assert!(
+            results[0].rejected.is_empty(),
+            "all three fib variants verify"
+        );
     }
 
     #[test]
@@ -1208,4 +1240,3 @@ mod tests {
         );
     }
 }
-

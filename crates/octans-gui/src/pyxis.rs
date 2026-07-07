@@ -121,15 +121,18 @@ impl OctansApp {
         }
         let frac = run.frac();
         let mut cancel = false;
-        let resp = egui::containers::Modal::new(egui::Id::new("pyxis-tune-modal")).show(ctx, |ui| {
-            ui.set_width(260.0);
-            ui.heading("Pyxis · tuning");
-            ui.add(egui::ProgressBar::new(frac).text(format!("{:.0}%", frac * 100.0)));
-            ui.small("benchmarking each variant — inputs are blocked so a stray click can't skew it");
-            if ui.button("✕ cancel").clicked() {
-                cancel = true;
-            }
-        });
+        let resp =
+            egui::containers::Modal::new(egui::Id::new("pyxis-tune-modal")).show(ctx, |ui| {
+                ui.set_width(260.0);
+                ui.heading("Pyxis · tuning");
+                ui.add(egui::ProgressBar::new(frac).text(format!("{:.0}%", frac * 100.0)));
+                ui.small(
+                    "benchmarking each variant — inputs are blocked so a stray click can't skew it",
+                );
+                if ui.button("✕ cancel").clicked() {
+                    cancel = true;
+                }
+            });
         // Esc / click outside also cancels (drop the tuner; results left unchanged).
         if cancel || resp.should_close() {
             return;
