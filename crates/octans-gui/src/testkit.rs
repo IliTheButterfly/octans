@@ -933,6 +933,13 @@ mod tests {
         let inside = live_nodes(&h);
         assert!(inside >= 4, "body has gi/go + feedback reader/writer");
         h.app.pop_level();
+        // The loop with an interior portal now actually COMPILES (the engine used to assert
+        // "a body group cannot contain portals" → the whole rebuild reverted).
+        assert!(
+            h.app.compile_error.is_none(),
+            "a loop whose body contains a portal compiles: {:?}",
+            h.app.compile_error
+        );
         h.app.enter_composite(cid);
         assert_eq!(
             live_nodes(&h),
