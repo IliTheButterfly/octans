@@ -390,12 +390,55 @@ pub fn fib_scene() -> Scene {
     }))
     .unwrap();
 
-    let closed_tpl =
-        GroupTemplate::from_spec("closed", closed.clone(), facs.clone(), g.registry()).unwrap();
-    let binet_tpl = GroupTemplate::from_spec("binet", binet.clone(), facs, g.registry()).unwrap();
+    // fib(n) ITERATIVELY: a nested Loop runs `n` times over (a, b) → (b, a+b) from (0, 1), so the
+    // loop-through `a` ends at fib(n). `n` sets the loop count; the recurrence needs no φ/√5. This
+    // is a composite (a Loop) INSIDE a strategy case — Tab in, then into the loop, to see the body.
+    let fibstep: BodySpec = serde_json::from_value(serde_json::json!({
+        "nodes": [
+            { "type": "octans.core.reroute", "config": { "elem": "octans.f64" } },
+            { "type": "octans.math.math", "config": { "op": "add" } },
+        ],
+        "edges": [ { "from": 0, "from_port": "out", "to": 1, "to_port": "b" } ],
+        "inputs":  [ { "name": "a", "node": 1, "port": "a" },
+                     { "name": "b", "node": 0, "port": "in" } ],
+        "outputs": [ { "name": "a", "node": 0, "port": "out" },
+                     { "name": "b", "node": 1, "port": "value" } ],
+    }))
+    .unwrap();
+    let iterative: BodySpec = serde_json::from_value(serde_json::json!({
+        "nodes": [
+            { "type": "octans.convert.float_to_int", "config": null },
+            { "type": "octans.core.loop", "config": { "branches": ["fibstep"], "count": 25 } },
+            { "type": "octans.math.value", "config": { "value": 0.0 } },
+            { "type": "octans.math.value", "config": { "value": 1.0 } },
+        ],
+        "edges": [
+            { "from": 0, "from_port": "value", "to": 1, "to_port": "count" },
+            { "from": 2, "from_port": "value", "to": 1, "to_port": "a" },
+            { "from": 3, "from_port": "value", "to": 1, "to_port": "b" },
+        ],
+        "inputs":  [ { "name": "n", "node": 0, "port": "value" } ],
+        "outputs": [ { "name": "fib", "node": 1, "port": "a" } ],
+    }))
+    .unwrap();
+
+    // All variants (and the nested loop) lower through composite-AWARE factories so `iterative`'s
+    // Loop node builds from `fibstep`.
+    let templates: Vec<(String, BodySpec)> = vec![
+        ("closed".into(), closed),
+        ("binet".into(), binet),
+        ("iterative".into(), iterative),
+        ("fibstep".into(), fibstep),
+    ];
+    let cfacs = std::sync::Arc::new(crate::OctansApp::composite_factories(&templates, facs));
+    let tpl = |name: &str| {
+        let (n, s) = templates.iter().find(|(t, _)| t == name).unwrap();
+        GroupTemplate::from_spec(n, s.clone(), cfacs.clone(), g.registry()).unwrap()
+    };
     let strat = Strategy::builder()
-        .group("closed", &closed_tpl)
-        .group("binet", &binet_tpl)
+        .group("closed", &tpl("closed"))
+        .group("binet", &tpl("binet"))
+        .group("iterative", &tpl("iterative"))
         .build();
     let handle = strat.handle();
     let s = g.add(strat);
@@ -410,16 +453,16 @@ pub fn fib_scene() -> Scene {
         s.0,
         crate::CompositeInfo {
             kind: "strategy".into(),
-            branches: vec!["closed".into(), "binet".into()],
+            branches: vec!["closed".into(), "binet".into(), "iterative".into()],
             count: 0,
-            labels: vec!["closed".into(), "binet".into()],
+            labels: vec!["closed".into(), "binet".into(), "iterative".into()],
         },
     );
     Scene {
         graph: g,
         engine,
         strategies: vec![(s, handle)],
-        templates: vec![("closed".into(), closed), ("binet".into(), binet)],
+        templates,
         composites,
         frames: Vec::new(),
     }
@@ -1003,21 +1046,23 @@ mod tests {
         let mut s = SceneKind::Fib.build();
         assert_eq!(s.strategies.len(), 1);
         // editor metadata so the strategy is a VISIBLE, openable container (was code-authored,
-        // hence un-openable): two branch templates + the composite registration as a strategy.
-        assert_eq!(s.templates.len(), 2, "both variants are data templates");
+        // hence un-openable): three variant templates (+ the nested fibstep loop body) and the
+        // composite registration as a strategy.
+        assert_eq!(s.templates.len(), 4, "closed/binet/iterative + fibstep loop body");
         let info = s.composites.values().next().expect("one composite");
         assert_eq!(info.kind, "strategy");
-        assert_eq!(info.branches, vec!["closed", "binet"]);
+        assert_eq!(info.branches, vec!["closed", "binet", "iterative"]);
         let (node, handle) = s.strategies[0].clone();
         assert_eq!(
             handle.variant_count(),
-            2,
-            "two fib implementations to compare"
+            3,
+            "closed / binet / iterative — three fib implementations to compare"
         );
         let t = s.engine.run_tick(&s.graph);
         let fib = tick_out_f64(&t, node, "fib").expect("fib output");
-        assert_eq!(fib, 75025.0, "fib(25) = 75025");
-        // both variants give the same result → the tuner rejects neither
+        assert_eq!(fib, 75025.0, "fib(25) = 75025 (closed variant, the reference)");
+        // all three variants give the same result → the tuner rejects none (incl. the iterative
+        // nested-loop variant, proving the nested composite computes the same fib)
         let res = s.engine.tune(
             &s.graph,
             &[(node, handle)],
