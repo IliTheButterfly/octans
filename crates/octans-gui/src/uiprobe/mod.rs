@@ -13,6 +13,7 @@
 mod actions;
 mod probe;
 mod register;
+mod scenarios;
 
 use actions::Gap;
 use register::Register;
@@ -65,6 +66,16 @@ fn run_all(reg: &Register) -> Vec<Finding> {
             Ok(mut fs) => findings.append(&mut fs),
             Err(e) => findings.push(Finding::Panic {
                 location: format!("scene:{name}"),
+                message: panic_msg(&e),
+            }),
+        }
+    }
+
+    for name in &reg.scenarios {
+        match catch_unwind(AssertUnwindSafe(|| scenarios::run_scenario(name))) {
+            Ok(mut fs) => findings.append(&mut fs),
+            Err(e) => findings.push(Finding::Panic {
+                location: format!("scenario:{name}"),
                 message: panic_msg(&e),
             }),
         }

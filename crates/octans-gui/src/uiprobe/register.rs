@@ -13,6 +13,11 @@ pub(crate) struct Register {
     /// Atomic capability probes ("can the UI do X?").
     #[serde(default)]
     pub probes: Vec<Probe>,
+    /// General GUI-bug scenarios to run (by name; see `scenarios::run_scenario`). Each drives a UI
+    /// flow across the built-in scenes and asserts an invariant — catches bugs beyond scene
+    /// recreation (save/load drops, broken composites, undo/redo, faults on tick).
+    #[serde(default)]
+    pub scenarios: Vec<String>,
     /// The living baseline of gaps we already know about. A run is clean iff the gaps it finds
     /// exactly equal this set (see the check-mode contract in `mod.rs`).
     #[serde(default)]

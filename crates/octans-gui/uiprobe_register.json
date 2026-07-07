@@ -3,6 +3,8 @@
 
   "scenes": ["blank", "diagnostics", "playground"],
 
+  "scenarios": ["compiles", "ticks", "roundtrip", "enter_exit", "undo_redo", "composite_lifecycle"],
+
   "probes": [
     { "kind": "add_node", "target": "octans.std.vec_const" },
     { "kind": "add_node", "target": "octans.diag.log_fmt" },
@@ -20,6 +22,10 @@
     "add_node/octans.diag.log_fmt",
     "add_node/octans.core.switch",
     "set_default/octans.image",
-    "structural/switch"
+    "structural/switch",
+    "scenario/ticks@robustness",
+    "scenario/roundtrip@robustness",
+    "scenario/undo_redo@robustness",
+    "scenario/roundtrip@strategy"
   ]
 }
