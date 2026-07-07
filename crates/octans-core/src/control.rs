@@ -224,6 +224,12 @@ impl Node for Loop {
             .map(|c| *c as usize)
             .unwrap_or(self.count);
 
+        // A loop is a bounded, deterministic computation: reset any interior feedback portals to
+        // their seed so this tick's iterations don't continue the previous tick's delay line. The
+        // portal then provides z⁻ⁿ across ITERATIONS (advanced by `swap_portals` below) — this is
+        // what lets an iterative recurrence (e.g. Fibonacci) run inside the loop.
+        self.body.reset_portals();
+
         for iter in 0..count {
             let mut injected: HashMap<(usize, &'static str), Value> = HashMap::new();
             for (k, &i) in self.in_sorted.iter().enumerate() {
@@ -246,6 +252,8 @@ impl Node for Loop {
                     .cloned()
                     .expect("loop body produced its output");
             }
+            // Advance interior portals so the next iteration's read sees this iteration's write.
+            self.body.swap_portals();
         }
         for (k, &o) in self.out_sorted.iter().enumerate() {
             outputs.set_value(self.body.outputs[o].name, vals[k].clone());
@@ -412,6 +420,7 @@ impl Node for BranchSwitch {
                 outputs.set_value(b.name, v.clone());
             }
         }
+        body.swap_portals(); // per-tick z⁻ⁿ in the branch that ran
     }
 }
 
@@ -498,6 +507,7 @@ impl Node for BoolSwitch {
                 outputs.set_value(b.name, v.clone());
             }
         }
+        body.swap_portals(); // per-tick z⁻ⁿ in the branch that ran
     }
 }
 

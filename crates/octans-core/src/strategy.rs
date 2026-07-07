@@ -173,5 +173,6 @@ impl Node for Strategy {
                 outputs.set_value(b.name, v.clone());
             }
         }
+        body.swap_portals(); // per-tick z⁻ⁿ in the variant that ran
     }
 }

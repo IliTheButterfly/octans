@@ -33,6 +33,11 @@ impl Map {
     /// Map a whole group/subgraph over each element (its boundary inputs are zipped).
     pub fn group(template: &GroupTemplate) -> Self {
         let body = Body::from_group(template);
+        assert!(
+            !body.has_portals(),
+            "a Map body can't contain feedback portals: its body runs across N parallel lanes, \
+             which would alias one delay line — use per-lane node `Local` state instead"
+        );
         let index_nodes = body.find_nodes(crate::control::LOOP_INDEX_TYPE);
         Map { body, index_nodes }
     }

@@ -29,6 +29,10 @@ struct Slots {
 #[derive(Clone)]
 pub struct Portal {
     ty: TypeSpec,
+    /// The seed value — kept so a bounded composite (a `Loop`) can `reset` the delay line to its
+    /// starting state at the top of each tick, making the loop a deterministic function of its
+    /// inputs rather than a stream carried across ticks.
+    initial: Value,
     slots: Arc<Mutex<Slots>>,
 }
 
@@ -44,6 +48,7 @@ impl Portal {
         let ring = VecDeque::from(vec![initial.clone(); depth]);
         Self {
             ty,
+            initial: initial.clone(),
             slots: Arc::new(Mutex::new(Slots {
                 ring,
                 pending: initial,
@@ -75,6 +80,16 @@ impl Portal {
     /// Whether two handles refer to the same feedback slot (identity, not value equality).
     pub(crate) fn same_slots(&self, other: &Portal) -> bool {
         Arc::ptr_eq(&self.slots, &other.slots)
+    }
+
+    /// Refill the delay line with the seed value (ring = `[initial; depth]`, pending = initial).
+    /// A bounded composite calls this at the start of each run so its feedback doesn't leak across
+    /// ticks — the interior iterations then advance it via `swap`.
+    pub(crate) fn reset(&self) {
+        let mut guard = self.slots.lock().unwrap();
+        let depth = guard.ring.len();
+        guard.ring = VecDeque::from(vec![self.initial.clone(); depth]);
+        guard.pending = self.initial.clone();
     }
 
     /// Promote this tick's write to be next tick's read. Called by the interpreter at the tick
