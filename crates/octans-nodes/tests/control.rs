@@ -148,16 +148,32 @@ fn sim_zone_persists_state_across_ticks_and_resets_on_demand() {
 
     let mut engine = Mira::compile(&g).unwrap();
     let step = |e: &mut Mira, g: &Graph| {
-        *e.run_tick(g).output(sim, "s").unwrap().downcast_ref::<f64>().unwrap()
+        *e.run_tick(g)
+            .output(sim, "s")
+            .unwrap()
+            .downcast_ref::<f64>()
+            .unwrap()
     };
     assert_eq!(step(&mut engine, &g), 1.0, "tick 1: 0 + 1");
-    assert_eq!(step(&mut engine, &g), 2.0, "tick 2: state persisted (1 + 1)");
-    assert_eq!(step(&mut engine, &g), 3.0, "tick 3: 2 + 1 — persistent, not re-seeded");
+    assert_eq!(
+        step(&mut engine, &g),
+        2.0,
+        "tick 2: state persisted (1 + 1)"
+    );
+    assert_eq!(
+        step(&mut engine, &g),
+        3.0,
+        "tick 3: 2 + 1 — persistent, not re-seeded"
+    );
 
     // asserting `reset` re-seeds: drive it true and the count restarts from the seed
     g.set_input_default(sim, "reset", Value::new(true)).unwrap();
     let mut e2 = Mira::compile(&g).unwrap();
-    assert_eq!(step(&mut e2, &g), 1.0, "reset re-seeds to 0 each tick → always 1");
+    assert_eq!(
+        step(&mut e2, &g),
+        1.0,
+        "reset re-seeds to 0 each tick → always 1"
+    );
     assert_eq!(step(&mut e2, &g), 1.0, "still 1 while reset stays true");
 }
 
@@ -188,7 +204,10 @@ fn portal_inside_a_loop_body_feeds_back_per_iteration_and_resets_each_tick() {
         .unwrap()
         .downcast_ref::<f64>()
         .unwrap();
-    assert_eq!(out1, 16.0, "acc doubles per iteration via the z⁻¹ portal: 2^(5-1)");
+    assert_eq!(
+        out1, 16.0,
+        "acc doubles per iteration via the z⁻¹ portal: 2^(5-1)"
+    );
     // second tick: identical, because the loop reset its interior portal to the seed
     let out2 = *engine
         .run_tick(&g)
@@ -196,7 +215,10 @@ fn portal_inside_a_loop_body_feeds_back_per_iteration_and_resets_each_tick() {
         .unwrap()
         .downcast_ref::<f64>()
         .unwrap();
-    assert_eq!(out2, 16.0, "interior portal reset each tick — no cross-tick leak");
+    assert_eq!(
+        out2, 16.0,
+        "interior portal reset each tick — no cross-tick leak"
+    );
 }
 
 #[test]

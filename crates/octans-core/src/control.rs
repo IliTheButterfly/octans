@@ -285,7 +285,10 @@ impl SimZone {
     }
 
     fn from_body(body: Body) -> Self {
-        assert!(!body.inputs.is_empty(), "SimZone body needs at least one input");
+        assert!(
+            !body.inputs.is_empty(),
+            "SimZone body needs at least one input"
+        );
         assert_eq!(
             body.inputs.len(),
             body.outputs.len(),
