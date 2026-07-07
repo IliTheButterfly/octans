@@ -36,9 +36,14 @@ impl OctansApp {
         // Drive an in-flight tune: a bounded chunk of ticks per frame keeps the UI responsive; a
         // progress bar shows how far along we are. On completion, store results + refresh the tick.
         if let Some(mut run) = self.tune_run.take() {
+            // Time-box the per-frame benchmark so the rest of the GUI keeps ≥ ~10 fps even when a
+            // tick is expensive: step until a small budget is spent (always ≥ 1 step so we make
+            // progress; a single tick slower than the budget is the unavoidable floor).
+            let budget = std::time::Duration::from_millis(60);
+            let start = std::time::Instant::now();
             if let Some(engine) = self.engine.as_mut() {
-                for _ in 0..256 {
-                    if run.step(engine, &self.graph) {
+                loop {
+                    if run.step(engine, &self.graph) || start.elapsed() >= budget {
                         break;
                     }
                 }
