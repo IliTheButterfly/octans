@@ -403,6 +403,172 @@ pub struct TuneResult {
     pub rejected: Vec<usize>,
 }
 
+/// One strategy's in-flight benchmark bookkeeping.
+struct TuneScratch {
+    count: usize,
+    /// `(output port name, type id)` — for capturing samples + looking up comparators.
+    out: Vec<(&'static str, &'static str)>,
+    best: Vec<Duration>,
+    sample: Vec<Vec<Option<Value>>>,
+    vi: usize,
+    warm_left: usize,
+    trials_left: usize,
+}
+
+/// An **incremental** autotuner: benchmarks strategy variants one tick at a time, so a caller
+/// (e.g. the GUI) can `step` it across frames and show progress instead of blocking on a big
+/// `warmup`/`trials` count. [`Mira::tune`] is just this run to completion.
+pub struct Tuner {
+    cfg: TuneConfig,
+    strategies: Vec<(NodeId, StrategyHandle)>,
+    results: Vec<TuneResult>,
+    si: usize,
+    cur: Option<TuneScratch>,
+    done_ticks: usize,
+    total_ticks: usize,
+}
+
+impl Tuner {
+    pub fn new(strategies: &[(NodeId, StrategyHandle)], cfg: TuneConfig) -> Self {
+        let per = cfg.warmup + cfg.trials;
+        let total_ticks = strategies
+            .iter()
+            .map(|(_, h)| h.variant_count() * per)
+            .sum();
+        Self {
+            cfg,
+            strategies: strategies.to_vec(),
+            results: Vec::new(),
+            si: 0,
+            cur: None,
+            done_ticks: 0,
+            total_ticks,
+        }
+    }
+
+    /// Fraction of benchmark ticks completed (0..=1). 1.0 when there's nothing to do.
+    pub fn frac(&self) -> f32 {
+        if self.total_ticks == 0 {
+            1.0
+        } else {
+            (self.done_ticks as f32 / self.total_ticks as f32).clamp(0.0, 1.0)
+        }
+    }
+
+    pub fn is_done(&self) -> bool {
+        self.si >= self.strategies.len()
+    }
+
+    /// Consume the finished tuner for its per-strategy results.
+    pub fn into_results(self) -> Vec<TuneResult> {
+        self.results
+    }
+
+    /// Advance the benchmark by ONE tick. Returns whether tuning is now complete.
+    pub fn step(&mut self, engine: &mut Mira, graph: &Graph) -> bool {
+        if self.is_done() {
+            return true;
+        }
+        let sid = self.strategies[self.si].0;
+        let handle = self.strategies[self.si].1.clone();
+        if self.cur.is_none() {
+            let count = handle.variant_count();
+            let out: Vec<(&'static str, &'static str)> = graph.nodes[sid.0]
+                .outputs()
+                .iter()
+                .map(|p| (p.name, p.ty.id))
+                .collect();
+            handle.select(0);
+            self.cur = Some(TuneScratch {
+                count,
+                out,
+                best: vec![Duration::MAX; count],
+                sample: vec![Vec::new(); count],
+                vi: 0,
+                warm_left: self.cfg.warmup,
+                trials_left: self.cfg.trials,
+            });
+        }
+        let finished = {
+            let sc = self.cur.as_mut().expect("scratch just set");
+            if sc.warm_left > 0 {
+                engine.run_tick(graph);
+                sc.warm_left -= 1;
+                self.done_ticks += 1;
+            } else if sc.trials_left > 0 {
+                let tick = engine.run_tick(graph);
+                let t = engine.profile().node(sid).last;
+                if t < sc.best[sc.vi] {
+                    sc.best[sc.vi] = t;
+                }
+                sc.sample[sc.vi] = sc
+                    .out
+                    .iter()
+                    .map(|(name, _)| tick.output(sid, name).cloned())
+                    .collect();
+                sc.trials_left -= 1;
+                self.done_ticks += 1;
+            }
+            if sc.warm_left == 0 && sc.trials_left == 0 {
+                sc.vi += 1;
+                if sc.vi < sc.count {
+                    handle.select(sc.vi);
+                    sc.warm_left = self.cfg.warmup;
+                    sc.trials_left = self.cfg.trials;
+                    false
+                } else {
+                    true
+                }
+            } else {
+                false
+            }
+        };
+        if finished {
+            let sc = self.cur.take().expect("scratch present");
+            self.results
+                .push(finalize_strategy(sid, &handle, graph, sc));
+            self.si += 1;
+        }
+        self.is_done()
+    }
+}
+
+/// Verify a strategy's variants against the reference (variant 0), pick the fastest verified one,
+/// select it, and build the [`TuneResult`].
+fn finalize_strategy(
+    sid: NodeId,
+    handle: &StrategyHandle,
+    graph: &Graph,
+    sc: TuneScratch,
+) -> TuneResult {
+    let mut rejected: Vec<usize> = Vec::new();
+    if sc.count > 1 && !sc.sample[0].is_empty() {
+        for (v, sv) in sc.sample.iter().enumerate().skip(1) {
+            let differs = sc.out.iter().enumerate().any(|(k, (_, tyid))| {
+                match (graph.registry.comparator(tyid), &sc.sample[0][k], &sv[k]) {
+                    (Some(cmp), Some(a), Some(b)) => !cmp(a, b),
+                    _ => false,
+                }
+            });
+            if differs {
+                rejected.push(v);
+            }
+        }
+    }
+    let chosen = (0..sc.count)
+        .filter(|v| !rejected.contains(v))
+        .min_by_key(|&v| sc.best[v])
+        .unwrap_or(0);
+    handle.select(chosen);
+    TuneResult {
+        node: sid,
+        chosen,
+        chosen_name: handle.variant_name(chosen),
+        per_variant_best: sc.best,
+        rejected,
+    }
+}
+
 impl Mira {
     /// Autotune: for each strategy node, benchmark every variant on the live graph (the
     /// profiler measures the node's latency; we take the min over trials to shrug off noise),
@@ -418,62 +584,9 @@ impl Mira {
         strategies: &[(NodeId, StrategyHandle)],
         cfg: TuneConfig,
     ) -> Vec<TuneResult> {
-        let mut results = Vec::new();
-        for (sid, handle) in strategies {
-            let count = handle.variant_count();
-            let out_specs = graph.nodes[sid.0].outputs();
-            let mut best = vec![Duration::MAX; count];
-            // Captured outputs per variant (one Option<Value> per output port).
-            let mut sample: Vec<Vec<Option<Value>>> = vec![Vec::new(); count];
-
-            for (v, slot) in best.iter_mut().enumerate() {
-                handle.select(v);
-                for _ in 0..cfg.warmup {
-                    self.run_tick(graph);
-                }
-                for _ in 0..cfg.trials {
-                    let tick = self.run_tick(graph);
-                    let t = self.profile().node(*sid).last;
-                    if t < *slot {
-                        *slot = t;
-                    }
-                    sample[v] = out_specs
-                        .iter()
-                        .map(|p| tick.output(*sid, p.name).cloned())
-                        .collect();
-                }
-            }
-
-            // Verify each variant against the reference (variant 0).
-            let mut rejected: Vec<usize> = Vec::new();
-            if count > 1 && !sample[0].is_empty() {
-                for (v, sv) in sample.iter().enumerate().skip(1) {
-                    let differs = out_specs.iter().enumerate().any(|(k, p)| {
-                        match (graph.registry.comparator(p.ty.id), &sample[0][k], &sv[k]) {
-                            (Some(cmp), Some(a), Some(b)) => !cmp(a, b),
-                            _ => false,
-                        }
-                    });
-                    if differs {
-                        rejected.push(v);
-                    }
-                }
-            }
-
-            let chosen = (0..count)
-                .filter(|v| !rejected.contains(v))
-                .min_by_key(|&v| best[v])
-                .unwrap_or(0);
-            handle.select(chosen);
-            results.push(TuneResult {
-                node: *sid,
-                chosen,
-                chosen_name: handle.variant_name(chosen),
-                per_variant_best: best,
-                rejected,
-            });
-        }
-        results
+        let mut tuner = Tuner::new(strategies, cfg);
+        while !tuner.step(self, graph) {}
+        tuner.into_results()
     }
 }
 

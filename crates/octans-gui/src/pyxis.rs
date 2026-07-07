@@ -16,28 +16,48 @@ impl OctansApp {
         }
         ui.strong("Pyxis · autotuner");
         ui.horizontal(|ui| {
+            // Unbounded — a big warmup/trials count just tunes longer (progress bar below).
             ui.label("warmup");
-            ui.add(egui::DragValue::new(&mut self.tune_warmup).range(0..=20));
+            ui.add(egui::DragValue::new(&mut self.tune_warmup));
             ui.label("trials");
-            ui.add(egui::DragValue::new(&mut self.tune_trials).range(1..=50));
+            ui.add(egui::DragValue::new(&mut self.tune_trials));
         });
 
-        if ui.button("⏱ Tune").clicked() && self.engine.is_some() {
+        // Start a tune: build an INCREMENTAL tuner and step it across frames (below), so a large
+        // warmup/trials count shows progress instead of freezing the UI.
+        if ui.button("⏱ Tune").clicked() && self.engine.is_some() && !self.strategies.is_empty() {
             let cfg = TuneConfig {
                 warmup: self.tune_warmup,
                 trials: self.tune_trials,
             };
-            let tick = {
-                let engine = self.engine.as_mut().expect("checked is_some");
-                let results = engine.tune(&self.graph, &self.strategies, cfg);
+            self.tune_run = Some(octans_core::Tuner::new(&self.strategies, cfg));
+        }
+
+        // Drive an in-flight tune: a bounded chunk of ticks per frame keeps the UI responsive; a
+        // progress bar shows how far along we are. On completion, store results + refresh the tick.
+        if let Some(mut run) = self.tune_run.take() {
+            if let Some(engine) = self.engine.as_mut() {
+                for _ in 0..256 {
+                    if run.step(engine, &self.graph) {
+                        break;
+                    }
+                }
+            }
+            if run.is_done() {
                 self.tune_results.clear();
-                for r in results {
+                for r in run.into_results() {
                     self.tune_results.insert(r.node.0, r);
                 }
-                // Refresh the displayed tick with the chosen variant now active.
-                engine.run_tick(&self.graph)
-            };
-            self.ingest_tick(tick);
+                let tick = self.engine.as_mut().map(|e| e.run_tick(&self.graph));
+                if let Some(tick) = tick {
+                    self.ingest_tick(tick);
+                }
+            } else {
+                let frac = run.frac();
+                ui.add(egui::ProgressBar::new(frac).text(format!("tuning… {:.0}%", frac * 100.0)));
+                ui.ctx().request_repaint();
+                self.tune_run = Some(run);
+            }
         }
 
         for (node, handle) in &self.strategies {

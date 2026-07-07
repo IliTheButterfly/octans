@@ -267,6 +267,8 @@ pub struct OctansApp {
     // autotuner / strategies (feature 4)
     pub(crate) strategies: Vec<(NodeId, StrategyHandle)>,
     pub(crate) tune_results: HashMap<usize, TuneResult>,
+    /// An in-flight incremental tune, stepped across frames (progress bar). None when idle.
+    pub(crate) tune_run: Option<octans_core::Tuner>,
     pub(crate) tune_warmup: usize,
     pub(crate) tune_trials: usize,
 
@@ -515,6 +517,7 @@ impl OctansApp {
             templates: scene.templates,
             private_bodies: HashSet::new(),
             tune_results: HashMap::new(),
+            tune_run: None,
             tune_warmup: 2,
             tune_trials: 5,
             catalog,
@@ -736,6 +739,7 @@ impl OctansApp {
                 self.graph = graph;
                 self.strategies.clear();
                 self.tune_results.clear();
+                self.tune_run = None;
                 self.selected = None;
                 self.manual_pos.clear();
                 if let Some(arr) = doc.get("layout").and_then(|l| l.as_array()) {
@@ -1300,6 +1304,7 @@ impl OctansApp {
         self.history.clear();
         self.textures.clear();
         self.tune_results.clear();
+        self.tune_run = None;
         self.param_edit = None;
         self.undo_stack.clear();
         self.redo_stack.clear();

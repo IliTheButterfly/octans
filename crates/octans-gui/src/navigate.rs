@@ -388,6 +388,7 @@ impl OctansApp {
         self.run = crate::RunState::Stopped;
         self.accumulator = 0.0;
         self.tune_results.clear();
+        self.tune_run = None;
     }
 
     /// A Group I/O node's ports as `(name, type-id)`.

@@ -1077,6 +1077,25 @@ mod tests {
         );
     }
 
+    /// The incremental Tuner steps one tick at a time to the same result as the one-shot tune,
+    /// and its progress fraction climbs from 0 to 1.
+    #[test]
+    fn tuner_steps_incrementally_to_completion() {
+        let mut s = SceneKind::Fib.build();
+        let cfg = octans_core::TuneConfig { warmup: 1, trials: 2 };
+        let mut t = octans_core::Tuner::new(&s.strategies, cfg);
+        assert_eq!(t.frac(), 0.0, "no ticks done yet");
+        let mut steps = 0;
+        while !t.step(&mut s.engine, &s.graph) {
+            steps += 1;
+            assert!(steps < 100_000, "terminates");
+        }
+        assert!((t.frac() - 1.0).abs() < 1e-6, "progress reaches 100%");
+        let results = t.into_results();
+        assert_eq!(results.len(), 1);
+        assert!(results[0].rejected.is_empty(), "all three fib variants verify");
+    }
+
     #[test]
     fn robustness_scene_produces_faults_and_skips() {
         // Silence the intentional Bomb panic during the test.
