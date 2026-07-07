@@ -44,14 +44,22 @@ impl OctansApp {
             ui.separator();
             ui.label(format!("strategy #{}", node.0));
 
+            // The variant's DISPLAY name is the case's tab label when set (the internal branch
+            // template is an auto-generated `·zoneN` for user-built strategies) — falling back to
+            // the handle's baked name. So renaming a tab renames the variant here too.
+            let info = self.composite_branches.get(&node.0);
+            let vname = |v: usize| -> String {
+                info.and_then(|i| i.labels.get(v))
+                    .filter(|s| !s.is_empty())
+                    .cloned()
+                    .unwrap_or_else(|| handle.variant_name(v).to_string())
+            };
+
             // Live A/B: select a variant immediately (atomic, no recompile).
             let sel = handle.selected();
             ui.horizontal_wrapped(|ui| {
                 for v in 0..handle.variant_count() {
-                    if ui
-                        .selectable_label(sel == v, handle.variant_name(v))
-                        .clicked()
-                    {
+                    if ui.selectable_label(sel == v, vname(v)).clicked() {
                         handle.select(v);
                     }
                 }
@@ -80,7 +88,7 @@ impl OctansApp {
                     let frac = (d.as_secs_f64() / max) as f32;
                     ui.add(egui::ProgressBar::new(frac).fill(color).text(format!(
                         "{}  {}  {tag}",
-                        handle.variant_name(v),
+                        vname(v),
                         fmt_dur(d)
                     )));
                 }

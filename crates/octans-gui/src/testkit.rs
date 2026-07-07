@@ -740,6 +740,33 @@ mod tests {
     }
 
     /// The fib strategy is a visible, openable container: enter it, edit a branch, exit — the
+    /// Renaming a strategy case's tab label is the case's user-facing name everywhere: it shows up
+    /// on the breadcrumb when you enter that case (the internal branch template is `·zoneN`). Was a
+    /// bug — the tab label didn't reach the variant name shown for the strategy.
+    #[test]
+    fn strategy_tab_label_names_the_case_on_the_breadcrumb() {
+        let mut h = Harness::new(SceneKind::Blank);
+        h.app.add_blank_zone("strategy");
+        let cid = *h.app.composite_branches.keys().next().unwrap();
+        // rename case #1's tab label (the "➕/edit" flow sets CompositeInfo.labels[i])
+        let mut info = h.app.composite_branches[&cid].clone();
+        info.labels.resize(info.branches.len(), String::new());
+        info.labels[1] = "turbo".into();
+        h.app.apply_composite_edit(cid, info);
+        // enter case #1 → the breadcrumb crumb uses the label, not the internal ·zoneN template
+        h.app.branch_tab_of.insert(cid, 1);
+        h.app.enter_composite(cid);
+        let crumb = &h.app.edit_stack.last().expect("entered the case").crumb;
+        assert!(
+            crumb.contains("turbo"),
+            "breadcrumb shows the tab label, got {crumb:?}"
+        );
+        assert!(
+            !crumb.contains("·zone"),
+            "breadcrumb hides the internal branch template name, got {crumb:?}"
+        );
+    }
+
     /// change round-trips into the strategy's template (was impossible when code-authored).
     #[test]
     fn fib_strategy_is_openable_and_editable() {
