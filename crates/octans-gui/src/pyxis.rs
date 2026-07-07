@@ -23,58 +23,14 @@ impl OctansApp {
             ui.add(egui::DragValue::new(&mut self.tune_trials));
         });
 
-        // Start a tune: build an INCREMENTAL tuner and step it across frames (below), so a large
-        // warmup/trials count shows progress instead of freezing the UI.
+        // Start a tune: build an INCREMENTAL tuner. It's stepped + shown as a MODAL (see
+        // `tune_modal`) so background clicks can't select a variant mid-benchmark and corrupt it.
         if ui.button("⏱ Tune").clicked() && self.engine.is_some() && !self.strategies.is_empty() {
             let cfg = TuneConfig {
                 warmup: self.tune_warmup,
                 trials: self.tune_trials,
             };
             self.tune_run = Some(octans_core::Tuner::new(&self.strategies, cfg));
-        }
-
-        // Drive an in-flight tune: a bounded chunk of ticks per frame keeps the UI responsive; a
-        // progress bar shows how far along we are. On completion, store results + refresh the tick.
-        if let Some(mut run) = self.tune_run.take() {
-            // Time-box the per-frame benchmark so the rest of the GUI keeps ≥ ~10 fps even when a
-            // tick is expensive: step until a small budget is spent (always ≥ 1 step so we make
-            // progress; a single tick slower than the budget is the unavoidable floor).
-            let budget = std::time::Duration::from_millis(60);
-            let start = std::time::Instant::now();
-            if let Some(engine) = self.engine.as_mut() {
-                loop {
-                    if run.step(engine, &self.graph) || start.elapsed() >= budget {
-                        break;
-                    }
-                }
-            }
-            if run.is_done() {
-                self.tune_results.clear();
-                for r in run.into_results() {
-                    self.tune_results.insert(r.node.0, r);
-                }
-                let tick = self.engine.as_mut().map(|e| e.run_tick(&self.graph));
-                if let Some(tick) = tick {
-                    self.ingest_tick(tick);
-                }
-            } else {
-                let frac = run.frac();
-                let mut cancel = false;
-                ui.horizontal(|ui| {
-                    if ui.small_button("✕").on_hover_text("cancel tuning").clicked() {
-                        cancel = true;
-                    }
-                    ui.add(
-                        egui::ProgressBar::new(frac).text(format!("tuning… {:.0}%", frac * 100.0)),
-                    );
-                });
-                // Cancel: drop the tuner (it stays `None` from the earlier take) and stop stepping;
-                // the strategy keeps whatever variant was active, results are left unchanged.
-                if !cancel {
-                    ui.ctx().request_repaint();
-                    self.tune_run = Some(run);
-                }
-            }
         }
 
         for (node, handle) in &self.strategies {
@@ -133,5 +89,52 @@ impl OctansApp {
                 ui.weak("press Tune to benchmark variants");
             }
         }
+    }
+
+    /// Drive + display an in-flight tune as a MODAL, so background clicks can't select a variant
+    /// mid-benchmark (which would corrupt the measurement). Steps a time-boxed chunk per frame so
+    /// the UI stays responsive; Esc / backdrop-click / ✕ cancels. Called every frame from `update`.
+    pub(crate) fn tune_modal(&mut self, ctx: &egui::Context) {
+        let Some(mut run) = self.tune_run.take() else {
+            return;
+        };
+        // Step a bounded slice of ticks (≥ 1) so the rest of the frame stays responsive.
+        let budget = std::time::Duration::from_millis(60);
+        let start = std::time::Instant::now();
+        if let Some(engine) = self.engine.as_mut() {
+            loop {
+                if run.step(engine, &self.graph) || start.elapsed() >= budget {
+                    break;
+                }
+            }
+        }
+        if run.is_done() {
+            self.tune_results.clear();
+            for r in run.into_results() {
+                self.tune_results.insert(r.node.0, r);
+            }
+            let tick = self.engine.as_mut().map(|e| e.run_tick(&self.graph));
+            if let Some(tick) = tick {
+                self.ingest_tick(tick);
+            }
+            return; // modal closes; tune_run stays None
+        }
+        let frac = run.frac();
+        let mut cancel = false;
+        let resp = egui::containers::Modal::new(egui::Id::new("pyxis-tune-modal")).show(ctx, |ui| {
+            ui.set_width(260.0);
+            ui.heading("Pyxis · tuning");
+            ui.add(egui::ProgressBar::new(frac).text(format!("{:.0}%", frac * 100.0)));
+            ui.small("benchmarking each variant — inputs are blocked so a stray click can't skew it");
+            if ui.button("✕ cancel").clicked() {
+                cancel = true;
+            }
+        });
+        // Esc / click outside also cancels (drop the tuner; results left unchanged).
+        if cancel || resp.should_close() {
+            return;
+        }
+        ctx.request_repaint();
+        self.tune_run = Some(run);
     }
 }

@@ -1641,6 +1641,8 @@ impl eframe::App for OctansApp {
                 self.schedule_ui(ui);
             });
         egui::CentralPanel::default().show(ctx, |ui| self.canvas_ui(ui));
+        // A running tune is a modal (blocks background input so a click can't skew the benchmark).
+        self.tune_modal(ctx);
         self.palette_window(ctx);
         self.viewport_window(ctx);
         self.add_menu_window(ctx);
