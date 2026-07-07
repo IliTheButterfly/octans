@@ -252,6 +252,30 @@ impl OctansApp {
         }
     }
 
+    /// Append a new, empty case to a multi-case composite (switch/strategy) — the "➕ add case"
+    /// action, callable outside the props panel (the UI button and the UI-probe both use this). The
+    /// case gets a fresh independent body whose boundary signature matches the existing cases, so
+    /// the composite rebuilds instead of panicking. Returns whether a case was added.
+    pub(crate) fn add_composite_case(&mut self, cid: usize) -> bool {
+        let Some(info) = self.composite_branches.get(&cid).cloned() else {
+            return false;
+        };
+        let Some(idx) = self.matching_case_body(cid) else {
+            self.edit_error = Some("couldn't build a matching empty case".into());
+            return false;
+        };
+        let name = self.templates[idx].0.clone();
+        let mut after = info;
+        after.branches.push(name);
+        if after.labels.len() < after.branches.len() {
+            after.labels.resize(after.branches.len(), String::new());
+        }
+        let before_n = self.composite_branches.get(&cid).map(|i| i.branches.len());
+        self.apply_composite_edit(cid, after);
+        // apply_composite_edit is a no-op on rebuild failure — confirm the case actually landed.
+        self.composite_branches.get(&cid).map(|i| i.branches.len()) != before_n
+    }
+
     /// Absorb a canvas node INTO a container: append it (type + config, disconnected) to the
     /// container's backing template and remove it from the outer graph — one compound undo. Its
     /// outer wires are dropped (rewire inside via the fullscreen editor). Composites and feedback
@@ -480,17 +504,7 @@ impl OctansApp {
         // cases (a typed passthrough of the switch's own ports) — so the switch rebuilds instead
         // of panicking on a signature mismatch. It's empty/editable; enter it to wire it up.
         if add_case {
-            if let Some(idx) = self.matching_case_body(sel.0) {
-                let name = self.templates[idx].0.clone();
-                let mut a = info.clone();
-                a.branches.push(name);
-                if a.labels.len() < a.branches.len() {
-                    a.labels.resize(a.branches.len(), String::new());
-                }
-                after = Some(a);
-            } else {
-                self.edit_error = Some("couldn't build a matching empty case".into());
-            }
+            self.add_composite_case(sel.0);
         }
         if let Some(i) = enter_case {
             self.branch_tab_of.insert(sel.0, i);

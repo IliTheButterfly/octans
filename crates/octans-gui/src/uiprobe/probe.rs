@@ -113,7 +113,90 @@ pub(crate) fn run_probe(probe: &Probe) -> Vec<Finding> {
                 })]
             }
         }
+        Probe::StrategyCases { cases } => run_strategy_cases(*cases),
     }
+}
+
+/// Build a Strategy through the UI, grow it to `cases` cases, and edit each — the "N fib cases in a
+/// strategy" scenario. Every step is a real UI action (the same methods the palette/props buttons
+/// call); any that can't be done becomes a gap `strategy_cases/<step>`. A clean run emits a Note.
+fn run_strategy_cases(cases: usize) -> Vec<Finding> {
+    fn gap(target: &str, reason: String) -> Finding {
+        Finding::Gap(Gap {
+            capability: "strategy_cases".into(),
+            target: target.into(),
+            reason,
+        })
+    }
+    let mut findings = Vec::new();
+    let mut h = Harness::new(SceneKind::Blank);
+
+    // 1. Create a strategy zone (the palette "⚖ strategy" button → add_blank_zone). Starts at 2.
+    h.app.add_blank_zone("strategy");
+    let Some(cid) = h
+        .app
+        .composite_branches
+        .iter()
+        .find(|(_, i)| i.kind == "strategy")
+        .map(|(id, _)| *id)
+    else {
+        findings.push(gap("create", "no UI path created a strategy zone".into()));
+        return findings;
+    };
+
+    // 2. Grow to `cases` via the "➕ add case" action.
+    while h.app.composite_branches[&cid].branches.len() < cases {
+        let before = h.app.composite_branches[&cid].branches.len();
+        h.app.selected = Some(NodeId(cid));
+        if !h.app.add_composite_case(cid) {
+            findings.push(gap(
+                &format!("add_case@{before}"),
+                format!("UI couldn't append case #{} ({:?})", before + 1, h.app.edit_error),
+            ));
+            return findings;
+        }
+    }
+
+    // 3. Enter each case, add a fib-step node (a Math) in its body, exit.
+    let n = h.app.composite_branches[&cid].branches.len();
+    for i in 0..n {
+        h.app.branch_tab_of.insert(cid, i);
+        h.app.enter_composite(cid);
+        if h.app.edit_stack.is_empty() {
+            findings.push(gap(
+                &format!("enter_case@{i}"),
+                "UI couldn't open the case body for editing".into(),
+            ));
+            continue;
+        }
+        let mut ua = UiActions { h: &mut h };
+        if let Err(g) = ua.try_add("octans.math.math") {
+            findings.push(Finding::Gap(g));
+        }
+        h.app.pop_level();
+    }
+
+    // 4. The strategy has `cases` cases and still compiles.
+    let got = h.app.composite_branches[&cid].branches.len();
+    if got != cases {
+        findings.push(gap(
+            "case_count",
+            format!("wanted {cases} cases, ended with {got}"),
+        ));
+    }
+    if let Some(e) = h.app.compile_error.clone() {
+        findings.push(gap(
+            "compiles",
+            format!("a {cases}-case strategy didn't compile: {e:?}"),
+        ));
+    }
+    if findings.is_empty() {
+        findings.push(Finding::Note {
+            scene: format!("strategy×{cases}"),
+            detail: format!("built a {cases}-case strategy via the UI and edited each case body"),
+        });
+    }
+    findings
 }
 
 /// Recreate `kind`'s reference graph using only UI actions and report every step the UI can't do.

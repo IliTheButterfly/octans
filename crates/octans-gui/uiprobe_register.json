@@ -12,7 +12,8 @@
     { "kind": "structural", "target": "switch" },
     { "kind": "structural", "target": "loop" },
     { "kind": "round_trip", "target": "octans.std.report" },
-    { "kind": "round_trip", "target": "octans.std.threshold" }
+    { "kind": "round_trip", "target": "octans.std.threshold" },
+    { "kind": "strategy_cases", "cases": 3 }
   ],
 
   "known_gaps": [

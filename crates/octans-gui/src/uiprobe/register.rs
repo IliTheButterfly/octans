@@ -32,4 +32,9 @@ pub(crate) enum Probe {
     /// Add this node type, then File→Save and File→Load — does it survive? (gap if it has no
     /// serde factory and gets dropped, even though the palette lets you add it)
     RoundTrip { target: String },
+    /// Build a Strategy through the UI and grow it to `cases` cases, entering each and adding a
+    /// node in its body (the "N fib cases in a strategy" scenario). Emits a gap for any UI step
+    /// that can't be done — create the zone, add a case, open a case for editing, add a node —
+    /// and for a non-compiling result. A clean run notes success (no gap).
+    StrategyCases { cases: usize },
 }
