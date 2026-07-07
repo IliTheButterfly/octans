@@ -161,6 +161,12 @@ pub enum EditAction {
         id: usize,
         info: crate::CompositeInfo,
     },
+    /// A template (a composite's backing body) was renamed GLOBALLY: the `templates` entry, the
+    /// `private_bodies` set, every `composite_branches` reference (+ its tab label), and every
+    /// nested `{branches:[…]}` in other templates' body specs all move `old`→`new`, then the
+    /// affected composites rebuild. Undo swaps the names back. This is what makes a case tab's
+    /// rename the composite's real name everywhere (a body is used once, in its own context).
+    RenameTemplate { old: String, new: String },
 }
 
 impl OctansApp {
@@ -615,6 +621,10 @@ impl OctansApp {
                     self.strategies.retain(|(n, _)| n.0 != *id);
                     self.composite_branches.remove(id);
                 }
+            }
+            EditAction::RenameTemplate { old, new } => {
+                let (from, to) = if forward { (old, new) } else { (new, old) };
+                self.rename_template_global(from, to);
             }
         }
         self.rebuild_after_edit();

@@ -328,6 +328,9 @@ pub struct OctansApp {
     pub(crate) wire_menu: Option<(egui::Pos2, egui::Pos2, usize, String, usize, String)>,
     /// Draft name/type for the "add port" row of the Group I/O editor.
     pub(crate) new_port_name: String,
+    /// In-progress case-tab rename `((composite id, case index), buffer)` — committed on Enter /
+    /// focus loss so a global template rename fires once, not per keystroke.
+    pub(crate) case_name_edit: Option<((usize, usize), String)>,
     pub(crate) new_port_type: String,
     pub(crate) template_counter: usize,
     pub(crate) loop_count: usize,
@@ -540,6 +543,7 @@ impl OctansApp {
             add_menu_filter: String::new(),
             wire_menu: None,
             new_port_name: String::new(),
+            case_name_edit: None,
             new_port_type: "octans.f64".to_string(),
             loop_count: 3,
             property_renderers: crate::params::PropertyRenderers::default(),

@@ -740,31 +740,37 @@ mod tests {
     }
 
     /// The fib strategy is a visible, openable container: enter it, edit a branch, exit — the
-    /// Renaming a strategy case's tab label is the case's user-facing name everywhere: it shows up
-    /// on the breadcrumb when you enter that case (the internal branch template is `·zoneN`). Was a
-    /// bug — the tab label didn't reach the variant name shown for the strategy.
+    /// Renaming a strategy case renames its backing template GLOBALLY — the branch, the tab label,
+    /// the `templates` entry, `private_bodies`, and the breadcrumb all move to the new name; the
+    /// old name vanishes. One undo restores it.
     #[test]
-    fn strategy_tab_label_names_the_case_on_the_breadcrumb() {
+    fn renaming_a_case_renames_the_template_globally() {
         let mut h = Harness::new(SceneKind::Blank);
         h.app.add_blank_zone("strategy");
         let cid = *h.app.composite_branches.keys().next().unwrap();
-        // rename case #1's tab label (the "➕/edit" flow sets CompositeInfo.labels[i])
-        let mut info = h.app.composite_branches[&cid].clone();
-        info.labels.resize(info.branches.len(), String::new());
-        info.labels[1] = "turbo".into();
-        h.app.apply_composite_edit(cid, info);
-        // enter case #1 → the breadcrumb crumb uses the label, not the internal ·zoneN template
+        let old = h.app.composite_branches[&cid].branches[1].clone();
+        assert!(old.starts_with('·'), "user-built case is a private ·zoneN body: {old}");
+
+        h.app.rename_case(cid, 1, "turbo");
+
+        let info = &h.app.composite_branches[&cid];
+        assert_eq!(info.branches[1], "turbo", "branch renamed");
+        assert_eq!(info.labels[1], "turbo", "tab label follows");
+        assert!(h.app.templates.iter().any(|(n, _)| n == "turbo"), "templates entry renamed");
+        assert!(!h.app.templates.iter().any(|(n, _)| n == &old), "old name gone");
+        assert!(h.app.private_bodies.contains("turbo"), "private_bodies moved");
+        assert!(h.app.compile_error.is_none(), "still compiles: {:?}", h.app.compile_error);
+        // the breadcrumb shows the new name when you enter the case
         h.app.branch_tab_of.insert(cid, 1);
         h.app.enter_composite(cid);
-        let crumb = &h.app.edit_stack.last().expect("entered the case").crumb;
-        assert!(
-            crumb.contains("turbo"),
-            "breadcrumb shows the tab label, got {crumb:?}"
-        );
-        assert!(
-            !crumb.contains("·zone"),
-            "breadcrumb hides the internal branch template name, got {crumb:?}"
-        );
+        assert!(h.app.edit_stack.last().unwrap().crumb.contains("turbo"));
+        h.app.pop_level();
+
+        // one undo restores the old name everywhere
+        h.app.undo();
+        assert_eq!(h.app.composite_branches[&cid].branches[1], old, "undo restored the branch");
+        assert!(h.app.templates.iter().any(|(n, _)| n == &old), "undo restored the template");
+        assert!(!h.app.templates.iter().any(|(n, _)| n == "turbo"), "new name gone after undo");
     }
 
     /// change round-trips into the strategy's template (was impossible when code-authored).

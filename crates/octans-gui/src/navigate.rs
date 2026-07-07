@@ -379,6 +379,7 @@ impl OctansApp {
         self.cut_stroke.clear();
         self.add_menu_at = None;
         self.wire_menu = None;
+        self.case_name_edit = None;
         self.values.clear();
         self.history.clear();
         self.textures.clear();

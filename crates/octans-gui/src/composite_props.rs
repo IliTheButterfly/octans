@@ -435,6 +435,10 @@ impl OctansApp {
         let live = self.live_branch(sel.0);
         let mut enter_case: Option<usize> = None;
         let mut add_case = false;
+        // Case-tab rename: a per-frame buffer (persisted in `self.case_name_edit`) so the GLOBAL
+        // template rename commits once on Enter / focus loss, not per keystroke.
+        let mut case_edit = self.case_name_edit.take();
+        let mut rename_request: Option<(usize, usize, String)> = None;
         for i in 0..info.branches.len() {
             ui.horizontal(|ui| {
                 if live == Some(i) {
@@ -447,23 +451,27 @@ impl OctansApp {
                 {
                     ui.monospace(format!("{sv}:"));
                 }
-                // Editable display name (Blender lets you name a Switch case).
-                let mut label = info.labels.get(i).cloned().unwrap_or_default();
-                if ui
+                // Editable name — this IS the case's body name (renamed globally on commit).
+                let mut buf = match &case_edit {
+                    Some(((c, j), b)) if *c == sel.0 && *j == i => b.clone(),
+                    _ => info.label_for(i).to_string(),
+                };
+                let resp = ui
                     .add(
-                        egui::TextEdit::singleline(&mut label)
+                        egui::TextEdit::singleline(&mut buf)
                             .desired_width(84.0)
                             .hint_text("name"),
                     )
-                    .on_hover_text("case name shown on the tab")
-                    .changed()
-                {
-                    let mut a = info.clone();
-                    if a.labels.len() < a.branches.len() {
-                        a.labels.resize(a.branches.len(), String::new());
+                    .on_hover_text("the case's name — renames its body everywhere (Enter to commit)");
+                if resp.gained_focus() || resp.changed() {
+                    case_edit = Some(((sel.0, i), buf.clone()));
+                }
+                if resp.lost_focus() {
+                    if let Some(((c, j), b)) = case_edit.take() {
+                        if c == sel.0 && j == i {
+                            rename_request = Some((c, j, b));
+                        }
                     }
-                    a.labels[i] = label;
-                    after = Some(a);
                 }
                 if ui
                     .small_button("↳ edit")
@@ -491,6 +499,11 @@ impl OctansApp {
                     }
                 }
             });
+        }
+        // Persist any in-progress tab rename; commit a finished one as a GLOBAL template rename.
+        self.case_name_edit = case_edit;
+        if let Some((cid, i, name)) = rename_request {
+            self.rename_case(cid, i, &name);
         }
         if n_ary
             && ui
